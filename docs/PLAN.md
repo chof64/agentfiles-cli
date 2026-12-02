@@ -281,3 +281,20 @@ No network in tests. `git` is required; `gh` is not.
 - **`.dotfiles.toml` is tool-owned** — comments and unknown keys are lost on rewrite.
 - **Tracking is local** — deleting `~/.config/dotfiles/config.json` loses the tracked set (upstream items remain).
 - **`lean`** is recoverable only through the upstream repo's git history.
+
+## 12. Implementation notes (v0.1)
+
+Deviations from the design above, all deliberate:
+
+- **`add` is fully offline.** Options live in the local config and `push` merges
+  them into `.dotfiles.toml`. The cache is never left dirty, so read commands can
+  reset it freely.
+- **`.pulled` copies are per file**, not per item root: `skills/foo/SKILL.md.pulled`
+  next to the conflicting file.
+- **Commit identity fallback.** If `~/.gitconfig` is absent (fresh machine, before
+  dotfiles are restored), the cache gets a local
+  `<owner>@users.noreply.github.com` identity so `push` can still commit.
+- **`$HOME` is kept as given** and canonicalized only inside path normalization,
+  so `{{HOME}}` matches the spelling files actually contain.
+- **`push` auto-tracks named untracked paths** and persists that before pushing;
+  bare `push` only considers tracked paths that exist locally.
