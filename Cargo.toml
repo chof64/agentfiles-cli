@@ -5,6 +5,7 @@ edition = "2024"
 description = "Sync dotfiles and agent configs to one private GitHub repository"
 license = "MIT"
 repository = "https://github.com/chof64/dotfiles-cli"
+publish = false
 
 [[bin]]
 name = "dotfiles"

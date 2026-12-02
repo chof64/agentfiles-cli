@@ -13,6 +13,22 @@ dotfiles fetch .agents -v           # compare without changing anything
 
 Paths are relative to `$HOME`, and the repository mirrors `$HOME` exactly: `dotfiles push .agents` from `~/Developer/test` writes `Developer/test/.agents/` upstream.
 
+## Install
+
+Prebuilt binaries are attached to every [release](https://github.com/chof64/dotfiles-cli/releases/latest): `dotfiles-aarch64-apple-darwin`, `dotfiles-x86_64-apple-darwin`, and `dotfiles-x86_64-unknown-linux-gnu`.
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/chof64/dotfiles-cli/releases/latest/download/dotfiles-aarch64-apple-darwin.tar.gz \
+  | tar xz -C ~/.local/bin
+```
+
+Swap the target name for your platform, and make sure `~/.local/bin` is on `PATH`. From source:
+
+```sh
+cargo install --git https://github.com/chof64/dotfiles-cli
+```
+
 ## Commands
 
 | Command | Behaviour |
