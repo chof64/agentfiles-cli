@@ -2,7 +2,7 @@
 
 A Rust CLI that syncs dotfiles and agent configs to a single private GitHub repo, one item at a time, using `git` and `gh`.
 
-- Project: `chof64/dotfile-cli` (public, so `cargo install` works)
+- Project: `chof64/dotfiles-cli` (public, so `cargo install` works)
 - Binary: `dotfiles`
 - Default upstream: `chof64/dotfiles` (private, already exists)
 - Status: design complete, implementation not started
@@ -211,7 +211,7 @@ Flags: `-v` (list affected paths).
 Toolchain: rustc 1.100.1, edition 2024, pinned in `mise.toml` (`rust = "1.100"`). No `rust-toolchain.toml` — one pin.
 
 ```
-Cargo.toml            package dotfile-cli, [[bin]] name = "dotfiles"
+Cargo.toml            package dotfiles-cli, [[bin]] name = "dotfiles"
 mise.toml             rust = "1.100"
 src/main.rs           clap parsing, ~80 lines
 src/lib.rs            pub mod config, path, repo, sync, render

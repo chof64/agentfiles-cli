@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use dotfile_cli::commands::{self, Context, OnExisting, PullFlags, PushFlags};
-use dotfile_cli::config::Conflict;
+use dotfiles_cli::commands::{self, Context, OnExisting, PullFlags, PushFlags};
+use dotfiles_cli::config::Conflict;
 
 #[derive(Parser)]
 #[command(

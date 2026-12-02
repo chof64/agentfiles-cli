@@ -1,17 +1,17 @@
 [package]
-name = "dotfile-cli"
+name = "dotfiles-cli"
 version = "0.1.0"
 edition = "2024"
 description = "Sync dotfiles and agent configs to one private GitHub repository"
 license = "MIT"
-repository = "https://github.com/chof64/dotfile-cli"
+repository = "https://github.com/chof64/dotfiles-cli"
 
 [[bin]]
 name = "dotfiles"
 path = "src/main.rs"
 
 [lib]
-name = "dotfile_cli"
+name = "dotfiles_cli"
 path = "src/lib.rs"
 
 [dependencies]

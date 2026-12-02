@@ -1,6 +1,6 @@
-use dotfile_cli::config::{Conflict, ItemOptions};
-use dotfile_cli::render::Renderer;
-use dotfile_cli::sync::{self, PullMode, PushMode};
+use dotfiles_cli::config::{Conflict, ItemOptions};
+use dotfiles_cli::render::Renderer;
+use dotfiles_cli::sync::{self, PullMode, PushMode};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

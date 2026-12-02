@@ -195,7 +195,7 @@ fn write_if_absent(path: &Path, content: &str) -> Result<()> {
 const REPOSITORY_README: &str = "\
 # dotfiles
 
-Managed by [dotfiles-cli](https://github.com/chof64/dotfile-cli).
+Managed by [dotfiles-cli](https://github.com/chof64/dotfiles-cli).
 
 **Only `dotfiles` should modify this repository.** Files here are mirrored from
 `$HOME`; edits are overwritten by the next `dotfiles push`. Use `dotfiles push`,
@@ -210,7 +210,7 @@ const REPOSITORY_INSTALL_SH: &str = "\
 #!/usr/bin/env bash
 set -euo pipefail
 command -v dotfiles >/dev/null || {
-  echo 'install dotfiles-cli first: cargo install dotfile-cli' >&2
+  echo 'install dotfiles-cli first: cargo install dotfiles-cli' >&2
   exit 1
 }
 dotfiles setup \"${1:-chof64/dotfiles}\"
@@ -231,15 +231,13 @@ pub fn add(ctx: &Context, selectors: Vec<String>, excludes: Vec<String>) -> Resu
         }
         ensure_no_overlap(&item, &config, &upstream)?;
 
-        let walked = sync::walk(&local, &ItemOptions::default())?;
+        let options = ItemOptions {
+            exclude: excludes.clone(),
+            on_conflict: None,
+        };
+        let walked = sync::walk(&local, &options)?;
         config.track(&item);
-        config.items.insert(
-            item.clone(),
-            ItemOptions {
-                exclude: excludes.clone(),
-                on_conflict: None,
-            },
-        );
+        config.items.insert(item.clone(), options);
         println!("added {item} ({} files)", walked.files.len());
         if !walked.symlinks.is_empty() {
             println!("  note: {} symlinks skipped on push", walked.symlinks.len());
