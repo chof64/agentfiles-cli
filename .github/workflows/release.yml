@@ -113,11 +113,11 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          tar -czf "dist/dotfiles-${{ matrix.target }}.tar.gz" \
-            -C "target/${{ matrix.target }}/release" dotfiles
+          tar -czf "dist/agentfiles-${{ matrix.target }}.tar.gz" \
+            -C "target/${{ matrix.target }}/release" agentfiles
           cd dist
-          shasum -a 256 "dotfiles-${{ matrix.target }}.tar.gz" \
-            > "dotfiles-${{ matrix.target }}.tar.gz.sha256"
+          shasum -a 256 "agentfiles-${{ matrix.target }}.tar.gz" \
+            > "agentfiles-${{ matrix.target }}.tar.gz.sha256"
 
       - name: Upload to release
         env:

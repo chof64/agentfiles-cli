@@ -12,17 +12,30 @@ pub fn run(program: &str, args: &[&str], cwd: Option<&Path>) -> Result<String> {
         .output()
         .with_context(|| format!("running `{program}` — is it installed?"))?;
     if !output.status.success() {
-        bail!(
-            "`{program} {}` failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        bail!("`{program} {}` failed: {detail}", args.join(" "));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 pub fn gh(args: &[&str]) -> Result<String> {
     run("gh", args, None)
+}
+
+pub fn gh_login() -> Result<String> {
+    let out = gh(&["api", "user", "--jq", ".login"])
+        .context("resolving authenticated GitHub user via `gh api user`")?;
+    let login = out.trim().to_string();
+    if login.is_empty() {
+        bail!("`gh api user --jq .login` returned an empty username");
+    }
+    Ok(login)
 }
 
 pub fn repo_exists(slug: &str) -> Result<bool> {
@@ -33,10 +46,11 @@ pub fn repo_exists(slug: &str) -> Result<bool> {
     Ok(output.status.success())
 }
 
-pub fn hostname() -> String {
-    run("hostname", &[], None)
-        .map(|out| out.trim().to_string())
-        .unwrap_or_else(|_| "unknown".to_string())
+pub fn owner_from_slug(slug: &str) -> &str {
+    if slug.contains("://") || slug.starts_with('/') {
+        return "agentfiles";
+    }
+    slug.split('/').next().unwrap_or("agentfiles")
 }
 
 fn remote_url(slug: &str) -> String {
@@ -47,54 +61,62 @@ fn remote_url(slug: &str) -> String {
     }
 }
 
-/// The disposable cache clone. `$HOME` is the only source of truth.
-pub struct Repo {
+/// Ephemeral shallow clone in a temporary directory; automatically deleted on drop.
+pub struct EphemeralRepo {
+    _tempdir: tempfile::TempDir,
     pub dir: PathBuf,
     pub branch: String,
+    pub remote: String,
 }
 
-impl Repo {
-    pub fn open(dir: &Path, branch: &str) -> Self {
-        Self {
-            dir: dir.to_path_buf(),
-            branch: branch.to_string(),
-        }
-    }
+impl EphemeralRepo {
+    pub fn clone_shallow(remote: &str, branch: &str) -> Result<Self> {
+        let tempdir = tempfile::Builder::new()
+            .prefix("agentfiles-repo-")
+            .tempdir()
+            .context("creating temporary clone directory")?;
+        let dir = tempdir.path().join("repo");
+        let dir_str = dir.to_string_lossy().to_string();
+        let url = remote_url(remote);
 
-    pub fn ensure(slug: &str, dir: &Path, branch: &str) -> Result<Self> {
-        let repo = Self::ensure_fetched(slug, dir, branch)?;
-        repo.fast_forward()?;
-        Ok(repo)
-    }
+        let shallow = Command::new("git")
+            .args([
+                "clone",
+                "--quiet",
+                "--depth=1",
+                "--branch",
+                branch,
+                &url,
+                &dir_str,
+            ])
+            .output()
+            .context("running `git clone`")?;
 
-    pub fn ensure_fetched(slug: &str, dir: &Path, branch: &str) -> Result<Self> {
-        let url = remote_url(slug);
-        if dir.join(".git").exists() {
-            let repo = Self::open(dir, branch);
-            let current = repo
-                .git(&["remote", "get-url", "origin"])
-                .map(|out| out.trim().to_string())
-                .unwrap_or_default();
-            if current == url {
-                repo.fetch()?;
-                return Ok(repo);
+        if !shallow.status.success() {
+            if dir.exists() {
+                let _ = std::fs::remove_dir_all(&dir);
             }
-        }
-
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
-        }
-        let dir_string = dir.to_string_lossy().to_string();
-        run("git", &["clone", "--quiet", &url, &dir_string], None)?;
-
-        let repo = Self::open(dir, branch);
-        if !repo.has_commits() {
+            run("git", &["clone", "--quiet", &url, &dir_str], None)?;
+            let repo = Self {
+                _tempdir: tempdir,
+                dir,
+                branch: branch.to_string(),
+                remote: remote.to_string(),
+            };
+            if repo.has_commits() {
+                let err = String::from_utf8_lossy(&shallow.stderr);
+                bail!("branch '{branch}' not found in {remote}: {}", err.trim());
+            }
             repo.git_ok(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
+            return Ok(repo);
         }
-        Ok(repo)
+
+        Ok(Self {
+            _tempdir: tempdir,
+            dir,
+            branch: branch.to_string(),
+            remote: remote.to_string(),
+        })
     }
 
     pub fn git(&self, args: &[&str]) -> Result<String> {
@@ -118,69 +140,7 @@ impl Repo {
         self.try_git(&["rev-parse", "--verify", "--quiet", "HEAD"])
     }
 
-    pub fn head(&self) -> Result<String> {
-        Ok(self.git(&["rev-parse", "HEAD"])?.trim().to_string())
-    }
-
-    pub fn fetch(&self) -> Result<()> {
-        self.git_ok(&["fetch", "--quiet", "origin"])
-    }
-
-    pub fn remote_head(&self) -> Option<String> {
-        let spec = format!("origin/{}", self.branch);
-        self.git(&["rev-parse", "--verify", "--quiet", &spec])
-            .ok()
-            .map(|out| out.trim().to_string())
-    }
-
-    pub fn fast_forward(&self) -> Result<()> {
-        let Some(remote) = self.remote_head() else {
-            return Ok(());
-        };
-        if !self.has_commits() {
-            self.git_ok(&["reset", "--hard", "--quiet", &remote])?;
-            return Ok(());
-        }
-        self.git_ok(&["merge", "--ff-only", "--quiet", &remote])
-    }
-
-    pub fn reset_to(&self, rev: &str) -> Result<()> {
-        self.git_ok(&["reset", "--hard", "--quiet", rev])?;
-        self.git_ok(&["clean", "-fdq"])
-    }
-
-    pub fn reset_or_clean(&self, start_head: Option<&str>) {
-        match start_head {
-            Some(rev) => {
-                let _ = self.reset_to(rev);
-            }
-            None => {
-                let _ = self.git_ok(&["update-ref", "-d", &format!("refs/heads/{}", self.branch)]);
-                let _ = self.git_ok(&["read-tree", "--empty"]);
-                let _ = self.git_ok(&["clean", "-fdq"]);
-            }
-        }
-    }
-
-    pub fn changed_files(&self, from: &str, to: &str) -> Result<Vec<String>> {
-        let out = self.git(&["diff", "--name-only", from, to])?;
-        Ok(out
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect())
-    }
-
-    pub fn commit_if_staged(&self, message: &str) -> Result<bool> {
-        if self.try_git(&["diff", "--cached", "--quiet"]) {
-            return Ok(false);
-        }
-        self.git_ok(&["commit", "--quiet", "-m", message])?;
-        Ok(true)
-    }
-
-    /// A fresh machine may not have `~/.gitconfig` yet; fall back to the
-    /// repository owner so the cache can always commit.
+    /// Ensure git user.name and user.email exist locally on the ephemeral clone.
     pub fn ensure_identity(&self, fallback_login: &str) -> Result<()> {
         let has_name = self
             .git(&["config", "user.name"])
@@ -203,7 +163,62 @@ impl Repo {
         Ok(())
     }
 
-    pub fn push_upstream(&self) -> Result<()> {
-        self.git_ok(&["push", "--quiet", "-u", "origin", &self.branch])
+    /// Stage `paths`, commit if staged diff is non-empty, and push to origin.
+    pub fn commit_and_push(
+        &self,
+        paths: &[&str],
+        message: &str,
+        fallback_login: &str,
+    ) -> Result<bool> {
+        self.ensure_identity(fallback_login)?;
+        let mut add_args = vec!["add", "-A", "--"];
+        add_args.extend_from_slice(paths);
+        self.git_ok(&add_args)?;
+
+        if self.try_git(&["diff", "--cached", "--quiet"]) {
+            return Ok(false);
+        }
+        self.git_ok(&["commit", "--quiet", "-m", message])?;
+        self.git_ok(&["push", "--quiet", "-u", "origin", &self.branch])?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ephemeral_repo_handles_empty_then_shallow_clone_and_cleans_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("remote.git");
+        run("git", &["init", "--bare", bare.to_str().unwrap()], None).unwrap();
+        let slug = bare.to_str().unwrap();
+
+        let clone_dir;
+        {
+            let repo = EphemeralRepo::clone_shallow(slug, "main").unwrap();
+            clone_dir = repo.dir.clone();
+            assert!(!repo.has_commits());
+            std::fs::write(repo.dir.join("README.md"), "# test\n").unwrap();
+            assert!(
+                repo.commit_and_push(&["README.md"], "init", "tester")
+                    .unwrap()
+            );
+        }
+        assert!(!clone_dir.exists(), "temp clone must be deleted on drop");
+
+        let repo2 = EphemeralRepo::clone_shallow(slug, "main").unwrap();
+        assert!(repo2.has_commits());
+        assert_eq!(
+            std::fs::read_to_string(repo2.dir.join("README.md")).unwrap(),
+            "# test\n"
+        );
+        std::fs::write(repo2.dir.join("mcps.toml"), "").unwrap();
+        assert!(
+            repo2
+                .commit_and_push(&["mcps.toml"], "add mcps", "tester")
+                .unwrap()
+        );
     }
 }

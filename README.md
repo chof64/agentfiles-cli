@@ -1,70 +1,98 @@
-# dotfiles-cli
+# agentfiles-cli
 
-Sync dotfiles and agent configs to one private GitHub repository, one item at a time.
+Sync **MCPs**, **skills**, and **instructions** across AI agent harnesses (`antigravity`, `claude`, `codex`, `gemini`, `opencode`) from one private GitHub library repository.
 
-```sh
-dotfiles setup chof64/dotfiles      # bind this machine to a repository
-dotfiles remote-list                # what is available upstream
-dotfiles pull .agents               # restore an item and track it
-dotfiles add Developer/x/.agents    # track a project-level config
-dotfiles push                       # push every tracked item
-dotfiles fetch .agents -v           # compare without changing anything
-```
-
-Paths are relative to `$HOME`, and the repository mirrors `$HOME` exactly: `dotfiles push .agents` from `~/Developer/test` writes `Developer/test/.agents/` upstream.
+- **Remote library on demand:** Your GitHub repo (`<gh-user>/.agentfiles` by default) is the library. Operations clone shallowly into a temp directory and clean up immediately—only `~/.config/agentfiles/config.json` persists locally.
+- **Selective per-harness installs:** Keep everything in your library and install only what you want into each harness (`--to codex,opencode`).
+- **Surgical config edits:** Modifies only managed MCP entries (via `toml_edit` for Codex and object-level JSON patching for Claude, OpenCode v2, Antigravity, and Gemini CLI) without clobbering unrelated settings, comments, or machine state.
+- **Standard-first skills:** Installs global skills to `~/.agents/skills/` for standard-compatible harnesses (`antigravity`, `codex`, `gemini`, `opencode`) and `~/.claude/skills/` for `claude`.
 
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/chof64/agentfiles-cli/main/install.sh | sh
 ```
 
-Installs the latest release to `~/.local/bin`; re-run the same line to upgrade. Uninstall with:
+Installs the latest release to `~/.local/bin/agentfiles`; re-run to upgrade. Uninstall with:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/chof64/agentfiles-cli/main/install.sh | sh -s -- --uninstall
 ```
 
-That removes the binary and all local state (`~/.config/dotfiles`, `~/.local/share/dotfiles`, `~/.local/state/dotfiles`).
-
-Prebuilt binaries are also attached to every [release](https://github.com/chof64/dotfiles-cli/releases/latest) for manual download: `dotfiles-aarch64-apple-darwin`, `dotfiles-x86_64-apple-darwin`, and `dotfiles-x86_64-unknown-linux-gnu`. From source:
+From source:
 
 ```sh
-cargo install --git https://github.com/chof64/dotfiles-cli
+cargo install --git https://github.com/chof64/agentfiles-cli
+```
+
+Requires `git` and authenticated `gh` (`gh auth login`). Fetching external skills wraps `npx skills`.
+
+## Quickstart
+
+```sh
+# Bind this machine to <your-gh-user>/.agentfiles (creates private repo if missing)
+agentfiles setup
+
+# Add MCPs to your library (and optionally install immediately)
+agentfiles mcp add context7 --url https://mcp.context7.com/mcp --to codex,opencode
+agentfiles mcp add ddg_search -- uvx ddg-mcp
+agentfiles mcp add instabox-eupheme --url https://example.com/mcp --env-header X-API-Key=INSTABOX_API_KEY
+agentfiles mcp import codex
+agentfiles mcp list
+agentfiles mcp add ddg_search --to claude
+agentfiles mcp remove context7 --from opencode
+
+# Add external skills (wraps `npx skills`) or upload custom local skills
+agentfiles skill add vercel-labs/agent-desktop --skill agent-desktop --to codex,claude
+agentfiles skill upload ./my-custom-skill
+agentfiles skill add my-custom-skill --to standard
+agentfiles skill list
+agentfiles skill update                  # check for outdated external skills
+agentfiles skill update --apply          # update library and refresh local copies
+
+# Sync global instructions (AGENTS.md / CLAUDE.md / GEMINI.md)
+agentfiles instructions upload ~/.agents/AGENTS.md
+agentfiles instructions add --to all
+agentfiles instructions list
 ```
 
 ## Commands
 
 | Command | Behaviour |
 |---|---|
-| `setup [owner/repo]` | Bind to a repository; create it private if missing. Never syncs. |
-| `add <path...> [--exclude ...]` | Track locally and declare the item upstream (uncommitted). Offline. |
-| `remove <path...>` | Untrack on this machine. Does not touch upstream or local files. |
-| `list` | Locally tracked items. Offline. |
-| `remote-list` | Items available upstream, with last change date. |
-| `remote-remove <path...>` | Delete an item upstream. Does not untrack locally. |
-| `push [path...]` | Push tracked items. Named untracked paths are tracked first. |
-| `pull <path...>` | Restore items and track them. Requires a target. |
-| `fetch [path...]` | Compare local and upstream; exit 1 on drift. |
+| `setup [owner/repo]` | Bind to `<gh-user>/.agentfiles` (or named repo); create private if missing. |
+| `mcp add <name> [...] [--to ...]` | Add an MCP to the remote library (`--url` or `-- <cmd...>`) or install an existing library MCP (`--to`). |
+| `mcp list` | Show remote MCPs and which harnesses have each installed (or drifted). |
+| `mcp remove <name> [--from ...] [-y]` | Remove from `--from` harness(es), or confirm deleting from the remote library. |
+| `mcp import <harness> [--force]` | Import non-secret MCP definitions from a local harness into the remote library. |
+| `skill add <source\|name> [--skill ...] [--to ...]` | Fetch an external skill into the library (via `npx skills`) or install a library skill locally. |
+| `skill upload <path...> [--name ...] [--force]` | Upload custom local skill folder(s) containing `SKILL.md` to the library. |
+| `skill list` | Show library skills, origins (`custom` vs upstream source), and local sync state. |
+| `skill update [name] [--apply]` | Check external skills against upstream commits; `--apply` updates library + local copies. |
+| `skill remove <name> [--from ...] [-y]` | Remove locally (`--from`, confirming shared standard removal) or confirm deleting from library. |
+| `instructions upload [path]` | Upload instructions (default `~/.agents/AGENTS.md`) with `{{HOME}}` reverse-rendering. |
+| `instructions add --to <targets>` | Install rendered instructions to `standard`, `all`, or specific harnesses. |
+| `instructions list` | Show library status and whether each harness instruction file is `synced` or `drifted`. |
+| `instructions remove [--from ...] [-y]` | Remove local instruction file(s) (`--from`) or confirm deleting from library. |
 
-`push` mirrors the item (deletions included), refuses an item that resolves to zero files, refuses when upstream changed that item since your last sync (unless `--force`), and makes one commit per item. `--no-prune` makes it append-only. `--dry-run` on `push`/`pull` writes nothing.
+## Harness Paths
 
-`pull` renders `{{HOME}}` placeholders. Conflicts default to writing `<path>.pulled` next to the original; `--on-conflict overwrite` backs up and replaces instead.
-
-## Layout
-
-- Upstream: `.dotfiles.toml` (items and options, tool-managed), `README.md`, `install.sh`, and the mirrored items.
-- Local: `~/.config/dotfiles/config.json` (remote, branch, tracked paths).
-- Cache: `~/.local/share/dotfiles/repo`, disposable — `$HOME` is the source of truth.
-- Backups: `~/.local/state/dotfiles/backups/`, only for `--on-conflict overwrite`.
-
-Design notes and decisions: [docs/PLAN.md](docs/PLAN.md).
+| Target | MCP Config | Skills Dir | Instructions |
+|---|---|---|---|
+| `standard` | — | `~/.agents/skills/` | `~/.agents/AGENTS.md` |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` | `~/.gemini/config/AGENTS.md` |
+| `codex` | `~/.codex/config.toml` | `~/.agents/skills/` | `~/.codex/AGENTS.md` |
+| `gemini` | `~/.gemini/settings.json` | `~/.agents/skills/` | `~/.gemini/GEMINI.md` |
+| `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` | `~/.config/opencode/AGENTS.md` |
+| `claude` | `~/.claude.json` | `~/.claude/skills/` | `~/.claude/CLAUDE.md` |
 
 ## Build
 
 ```sh
 mise install
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo build --release   # target/release/dotfiles
+cargo fmt --all --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --all-targets --locked
 ```
+
+Design notes: [docs/PLAN.md](docs/PLAN.md).
