@@ -5,6 +5,11 @@
 #   curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh -s -- --uninstall
 set -eu
 
+[ -n "${HOME:-}" ] || {
+    echo 'error: HOME is not set' >&2
+    exit 1
+}
+
 REPO=chof64/dotfiles-cli
 BIN=dotfiles
 INSTALL_DIR="$HOME/.local/bin"
@@ -26,6 +31,17 @@ unsupported() {
     exit 1
 }
 
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        printf 'error: sha256sum or shasum is required\n' >&2
+        exit 1
+    fi
+}
+
 do_uninstall() {
     for path in \
         "$INSTALL_DIR/$BIN" \
@@ -41,7 +57,7 @@ do_uninstall() {
 }
 
 do_install() {
-    for cmd in curl tar; do
+    for cmd in curl tar install; do
         command -v "$cmd" >/dev/null 2>&1 ||
             { printf 'error: %s is required\n' "$cmd" >&2; exit 1; }
     done
@@ -68,7 +84,23 @@ do_install() {
 
     url="https://github.com/$REPO/releases/latest/download/$BIN-$target.tar.gz"
     printf 'downloading %s\n' "$url"
-    curl -fsSL "$url" -o "$tmp/$BIN.tar.gz"
+    if ! curl -fsSL "$url" -o "$tmp/$BIN.tar.gz"; then
+        printf 'error: download failed; there may be no release published yet\n' >&2
+        printf 'see https://github.com/%s/releases\n' "$REPO" >&2
+        exit 1
+    fi
+
+    if ! curl -fsSL "$url.sha256" -o "$tmp/$BIN.tar.gz.sha256"; then
+        printf 'error: checksum file missing; refusing to install an unverified binary\n' >&2
+        exit 1
+    fi
+    expected=$(awk 'NR == 1 {print $1}' "$tmp/$BIN.tar.gz.sha256")
+    actual=$(sha256 "$tmp/$BIN.tar.gz")
+    if [ "$actual" != "$expected" ]; then
+        printf 'error: checksum mismatch for %s\n' "$BIN-$target.tar.gz" >&2
+        exit 1
+    fi
+
     tar -xzf "$tmp/$BIN.tar.gz" -C "$tmp"
 
     version=$("$tmp/$BIN" --version)
@@ -76,11 +108,18 @@ do_install() {
     install -m 0755 "$tmp/$BIN" "$INSTALL_DIR/$BIN"
     printf 'installed %s to %s\n' "$version" "$INSTALL_DIR/$BIN"
 
+    resolved=$(command -v "$BIN" || true)
+    if [ -n "$resolved" ] && [ "$resolved" != "$INSTALL_DIR/$BIN" ]; then
+        printf '\nwarning: %s resolves to %s, not the new install\n' "$BIN" "$resolved"
+        printf 'put %s first on PATH\n' "$INSTALL_DIR"
+    fi
+
     case ":$PATH:" in
         *":$INSTALL_DIR:"*) ;;
         *)
-            printf '\n%s is not on PATH. Add this to your shell profile:\n' "$INSTALL_DIR"
-            printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
+            printf '\n%s is not on PATH. Add it to your shell profile:\n' "$INSTALL_DIR"
+            printf '  export PATH="%s:$PATH"   # zsh, bash\n' "$INSTALL_DIR"
+            printf '  fish_add_path "%s"        # fish\n' "$INSTALL_DIR"
             ;;
     esac
 }

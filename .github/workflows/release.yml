@@ -111,8 +111,11 @@ jobs:
           mkdir -p dist
           tar -czf "dist/dotfiles-${{ matrix.target }}.tar.gz" \
             -C "target/${{ matrix.target }}/release" dotfiles
+          cd dist
+          shasum -a 256 "dotfiles-${{ matrix.target }}.tar.gz" \
+            > "dotfiles-${{ matrix.target }}.tar.gz.sha256"
 
       - name: Upload to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ needs.release.outputs.tag }}" dist/*.tar.gz --clobber
+        run: gh release upload "${{ needs.release.outputs.tag }}" dist/* --clobber
