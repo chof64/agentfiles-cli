@@ -26,18 +26,25 @@ enum Command {
     },
     /// Track a path for syncing (does not push)
     Add {
+        #[arg(required = true)]
         paths: Vec<String>,
         #[arg(long = "exclude")]
         exclude: Vec<String>,
     },
     /// Stop tracking a path on this machine
-    Remove { paths: Vec<String> },
+    Remove {
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
     /// List locally tracked paths
     List,
     /// List paths available upstream
     RemoteList,
     /// Delete a path upstream
-    RemoteRemove { paths: Vec<String> },
+    RemoteRemove {
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
     /// Push tracked paths upstream
     Push {
         paths: Vec<String>,
@@ -52,6 +59,7 @@ enum Command {
     },
     /// Pull paths from upstream
     Pull {
+        #[arg(required = true)]
         paths: Vec<String>,
         #[arg(long)]
         dry_run: bool,

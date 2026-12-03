@@ -39,6 +39,14 @@ pub fn hostname() -> String {
         .unwrap_or_else(|_| "unknown".to_string())
 }
 
+fn remote_url(slug: &str) -> String {
+    if slug.contains("://") || slug.starts_with('/') {
+        slug.to_string()
+    } else {
+        format!("https://github.com/{slug}.git")
+    }
+}
+
 /// The disposable cache clone. `$HOME` is the only source of truth.
 pub struct Repo {
     pub dir: PathBuf,
@@ -54,11 +62,23 @@ impl Repo {
     }
 
     pub fn ensure(slug: &str, dir: &Path, branch: &str) -> Result<Self> {
+        let repo = Self::ensure_fetched(slug, dir, branch)?;
+        repo.fast_forward()?;
+        Ok(repo)
+    }
+
+    pub fn ensure_fetched(slug: &str, dir: &Path, branch: &str) -> Result<Self> {
+        let url = remote_url(slug);
         if dir.join(".git").exists() {
             let repo = Self::open(dir, branch);
-            repo.fetch()?;
-            repo.fast_forward()?;
-            return Ok(repo);
+            let current = repo
+                .git(&["remote", "get-url", "origin"])
+                .map(|out| out.trim().to_string())
+                .unwrap_or_default();
+            if current == url {
+                repo.fetch()?;
+                return Ok(repo);
+            }
         }
 
         if let Some(parent) = dir.parent() {
@@ -67,7 +87,6 @@ impl Repo {
         if dir.exists() {
             std::fs::remove_dir_all(dir)?;
         }
-        let url = format!("https://github.com/{slug}.git");
         let dir_string = dir.to_string_lossy().to_string();
         run("git", &["clone", "--quiet", &url, &dir_string], None)?;
 
@@ -130,6 +149,19 @@ impl Repo {
         self.git_ok(&["clean", "-fdq"])
     }
 
+    pub fn reset_or_clean(&self, start_head: Option<&str>) {
+        match start_head {
+            Some(rev) => {
+                let _ = self.reset_to(rev);
+            }
+            None => {
+                let _ = self.git_ok(&["update-ref", "-d", &format!("refs/heads/{}", self.branch)]);
+                let _ = self.git_ok(&["read-tree", "--empty"]);
+                let _ = self.git_ok(&["clean", "-fdq"]);
+            }
+        }
+    }
+
     pub fn changed_files(&self, from: &str, to: &str) -> Result<Vec<String>> {
         let out = self.git(&["diff", "--name-only", from, to])?;
         Ok(out
@@ -150,19 +182,25 @@ impl Repo {
     /// A fresh machine may not have `~/.gitconfig` yet; fall back to the
     /// repository owner so the cache can always commit.
     pub fn ensure_identity(&self, fallback_login: &str) -> Result<()> {
-        let configured = self
+        let has_name = self
+            .git(&["config", "user.name"])
+            .map(|name| !name.trim().is_empty())
+            .unwrap_or(false);
+        if !has_name {
+            self.git_ok(&["config", "user.name", fallback_login])?;
+        }
+        let has_email = self
             .git(&["config", "user.email"])
             .map(|email| !email.trim().is_empty())
             .unwrap_or(false);
-        if configured {
-            return Ok(());
+        if !has_email {
+            self.git_ok(&[
+                "config",
+                "user.email",
+                &format!("{fallback_login}@users.noreply.github.com"),
+            ])?;
         }
-        self.git_ok(&["config", "user.name", fallback_login])?;
-        self.git_ok(&[
-            "config",
-            "user.email",
-            &format!("{fallback_login}@users.noreply.github.com"),
-        ])
+        Ok(())
     }
 
     pub fn push_upstream(&self) -> Result<()> {
