@@ -1,5 +1,8 @@
 [workspace]
 # Versions come from git tags, nothing is published to a cargo registry.
 git_only = true
+# Only tag and create a release when a release-plz PR is merged, never on
+# ordinary pushes to main.
+release_always = false
 # The lib is internal; its API is not a compatibility surface.
 semver_check = false
