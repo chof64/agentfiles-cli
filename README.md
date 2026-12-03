@@ -49,11 +49,11 @@ cargo install --git https://github.com/chof64/dotfiles-cli
 
 `push` mirrors the item (deletions included), refuses an item that resolves to zero files, refuses when upstream changed that item since your last sync (unless `--force`), and makes one commit per item. `--no-prune` makes it append-only. `--dry-run` on `push`/`pull` writes nothing.
 
-`pull` renders `{{HOME}}` and `{{NAME}}` placeholders. Conflicts default to writing `<path>.pulled` next to the original; `--on-conflict overwrite` backs up and replaces instead.
+`pull` renders `{{HOME}}` placeholders. Conflicts default to writing `<path>.pulled` next to the original; `--on-conflict overwrite` backs up and replaces instead.
 
 ## Layout
 
-- Upstream: `.dotfiles.toml` (items and options, tool-managed), `secrets.env.example`, `README.md`, `install.sh`, and the mirrored items.
+- Upstream: `.dotfiles.toml` (items and options, tool-managed), `README.md`, `install.sh`, and the mirrored items.
 - Local: `~/.config/dotfiles/config.json` (remote, branch, tracked paths).
 - Cache: `~/.local/share/dotfiles/repo`, disposable — `$HOME` is the source of truth.
 - Backups: `~/.local/state/dotfiles/backups/`, only for `--on-conflict overwrite`.

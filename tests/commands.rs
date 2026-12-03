@@ -57,7 +57,7 @@ fn seed_remote(remote: &Path, files: &[(&str, &str)], repo_config: &RepoConfig) 
     assert!(s.success());
 
     repo_config.save(&work.join(".dotfiles.toml")).unwrap();
-    std::fs::write(work.join(".gitignore"), "secrets.env\n*.pulled\n").unwrap();
+    std::fs::write(work.join(".gitignore"), "*.pulled\n").unwrap();
     for (rel, content) in files {
         let dest = work.join(rel);
         if let Some(parent) = dest.parent() {
@@ -165,7 +165,7 @@ fn commit_from_peer(remote: &Path, rel: &str, content: &str, message: &str) {
 }
 
 #[test]
-fn roundtrip_second_push_with_home_placeholder_succeeds_without_secrets_env() {
+fn roundtrip_second_push_with_home_placeholder_succeeds() {
     let env = setup_env();
     std::fs::create_dir_all(env.ctx.home.join(".agents")).unwrap();
     std::fs::write(
@@ -202,38 +202,6 @@ fn roundtrip_second_push_with_home_placeholder_succeeds_without_secrets_env() {
         format!("dir={}\n", env.ctx.home.display())
     );
     assert!(!commands::fetch(&env.ctx, Vec::new(), false).unwrap());
-}
-
-#[test]
-fn incomplete_secrets_env_blocks_push_until_key_is_added() {
-    let env = setup_env();
-    let mut cfg = RepoConfig::default();
-    cfg.items.insert(".cfg".into(), ItemOptions::default());
-    seed_remote(
-        &env.remote,
-        &[(".cfg/app.conf", "a={{KEY_A}} b={{KEY_B}}\n")],
-        &cfg,
-    );
-    Repo::ensure(&env.remote.to_string_lossy(), &env.ctx.cache, "main").unwrap();
-
-    std::fs::create_dir_all(env.ctx.home.join(".cfg")).unwrap();
-    std::fs::write(env.ctx.home.join(".cfg/app.conf"), "a=valA b=valB\n").unwrap();
-    std::fs::write(env.ctx.cache.join("secrets.env"), "KEY_A=valA\n").unwrap();
-
-    let err = commands::push(&env.ctx, vec!["~/.cfg".into()], push_flags()).unwrap_err();
-    assert!(err.to_string().contains("KEY_B"), "{err:#}");
-
-    std::fs::write(
-        env.ctx.cache.join("secrets.env"),
-        "KEY_A=valA\nKEY_B=valB\n",
-    )
-    .unwrap();
-    commands::push(&env.ctx, vec!["~/.cfg".into()], push_flags()).unwrap();
-
-    assert_eq!(
-        std::fs::read_to_string(env.ctx.cache.join(".cfg/app.conf")).unwrap(),
-        "a={{KEY_A}} b={{KEY_B}}\n"
-    );
 }
 
 #[test]

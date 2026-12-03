@@ -1,6 +1,6 @@
 use crate::config::{Conflict, ItemOptions, LocalConfig, RepoConfig};
 use crate::path;
-use crate::render::{Renderer, read_secrets};
+use crate::render::Renderer;
 use crate::repo::{self, Repo};
 use crate::sync::{self, PullMode, PushMode};
 use anyhow::{Context as _, Result, bail};
@@ -75,9 +75,8 @@ impl Context {
         Repo::open(&self.cache_dir(config), &config.branch)
     }
 
-    pub fn renderer(&self, config: &LocalConfig) -> Result<Renderer> {
-        let secrets = read_secrets(&self.cache_dir(config).join("secrets.env"))?;
-        Ok(Renderer::new(&self.home, secrets))
+    pub fn renderer(&self) -> Renderer {
+        Renderer::new(&self.home)
     }
 
     pub fn backups(&self) -> PathBuf {
@@ -189,11 +188,6 @@ fn scaffold(repository: &Repo, remote: &str) -> Result<()> {
     let dir = &repository.dir;
     std::fs::write(dir.join(".dotfiles.toml"), "version = 1\n")?;
     ensure_gitignore(&dir.join(".gitignore"))?;
-    write_if_absent(
-        &dir.join("secrets.env.example"),
-        "# Copy to secrets.env (gitignored). Values replace {{NAME}} placeholders.\n\
-         # EXAMPLE_TOKEN=replace-me\n",
-    )?;
     write_if_absent(&dir.join("README.md"), REPOSITORY_README)?;
     write_if_absent(&dir.join("install.sh"), &repository_install_sh(remote))?;
 
@@ -212,9 +206,9 @@ fn scaffold(repository: &Repo, remote: &str) -> Result<()> {
 }
 
 fn ensure_gitignore(path: &Path) -> Result<()> {
-    let required = ["secrets.env", "*.pulled"];
+    let required = ["*.pulled"];
     if !path.exists() {
-        std::fs::write(path, "secrets.env\n*.pulled\n")?;
+        std::fs::write(path, "*.pulled\n")?;
         return Ok(());
     }
     let mut content = std::fs::read_to_string(path)?;
@@ -258,8 +252,7 @@ Managed by [dotfiles-cli](https://github.com/chof64/dotfiles-cli).
 `dotfiles pull` and `dotfiles fetch` instead of editing directly.
 
 `.dotfiles.toml` is the single tool-managed file: it lists the items in this
-repository and their options. `secrets.env` is gitignored; copy
-`secrets.env.example` and fill it in.
+repository and their options.
 ";
 
 fn repository_install_sh(remote: &str) -> String {
@@ -445,7 +438,6 @@ pub struct PushFlags {
 
 pub fn push(ctx: &Context, selectors: Vec<String>, flags: PushFlags) -> Result<()> {
     let mut config = ctx.load()?;
-    let cache = ctx.cache_dir(&config);
     let repository = ctx.repo_fetched(&config)?;
     repository.ensure_identity(owner(&config.remote))?;
     let before = repository.head().ok();
@@ -505,7 +497,7 @@ pub fn push(ctx: &Context, selectors: Vec<String>, flags: PushFlags) -> Result<(
 
     let config_path = repository.dir.join(".dotfiles.toml");
     let mut upstream = RepoConfig::load_or_default(&config_path)?;
-    let renderer = ctx.renderer(&config)?;
+    let renderer = ctx.renderer();
 
     for item in &items {
         if !config.is_tracked(item) {
@@ -519,26 +511,11 @@ pub fn push(ctx: &Context, selectors: Vec<String>, flags: PushFlags) -> Result<(
 
     let start_head = repository.head().ok();
     let mut run = || -> Result<()> {
-        let secrets_file = cache.join("secrets.env");
         let host = repo::hostname();
         let mut committed = 0;
 
         for item in &items {
             let options = config.options_for(item, &upstream);
-
-            let missing = missing_upstream_secrets(&repository.dir.join(item), &renderer)?;
-            if !missing.is_empty() {
-                bail!(
-                    "{item}: upstream contains unconfigured secret placeholder(s) {} ({} is {})",
-                    missing.join(", "),
-                    secrets_file.display(),
-                    if secrets_file.exists() {
-                        "missing those keys"
-                    } else {
-                        "missing"
-                    }
-                );
-            }
 
             let stats = sync::push_files(
                 &ctx.home,
@@ -618,7 +595,7 @@ pub fn pull(ctx: &Context, selectors: Vec<String>, flags: PullFlags) -> Result<(
     let mut config = ctx.load()?;
     let repository = ctx.repo(&config)?;
     let upstream = RepoConfig::load_or_default(&repository.dir.join(".dotfiles.toml"))?;
-    let renderer = ctx.renderer(&config)?;
+    let renderer = ctx.renderer();
     let cwd = std::env::current_dir()?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -674,7 +651,7 @@ pub fn fetch(ctx: &Context, selectors: Vec<String>, verbose: bool) -> Result<boo
     let config = ctx.load()?;
     let repository = ctx.repo(&config)?;
     let upstream = RepoConfig::load_or_default(&repository.dir.join(".dotfiles.toml"))?;
-    let renderer = ctx.renderer(&config)?;
+    let renderer = ctx.renderer();
     let cwd = std::env::current_dir()?;
 
     let items = if selectors.is_empty() {
@@ -836,19 +813,6 @@ fn ensure_no_overlap(item: &str, config: &LocalConfig, upstream: &RepoConfig) ->
 
 fn overlaps(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
-}
-
-fn missing_upstream_secrets(root: &Path, renderer: &Renderer) -> Result<Vec<String>> {
-    if !root.exists() {
-        return Ok(Vec::new());
-    }
-    let mut missing = BTreeSet::new();
-    for file in sync::walk_raw(root)?.files {
-        for name in renderer.missing_secrets(&std::fs::read(&file.abs)?) {
-            missing.insert(name);
-        }
-    }
-    Ok(missing.into_iter().collect())
 }
 
 fn warn_tokens(root: &Path, options: &ItemOptions, renderer: &Renderer) {

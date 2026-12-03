@@ -24,7 +24,7 @@ fn fixture() -> Fixture {
 }
 
 fn renderer(home: &Path) -> Renderer {
-    Renderer::new(home, BTreeMap::new())
+    Renderer::new(home)
 }
 
 fn push(fixture: &Fixture, prune: bool) -> sync::Stats {

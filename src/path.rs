@@ -7,8 +7,6 @@ pub const REPO_ONLY: &[&str] = &[
     ".dotfiles.toml",
     ".gitignore",
     "install.sh",
-    "secrets.env.example",
-    "secrets.env",
 ];
 
 pub fn home() -> Result<PathBuf> {
@@ -205,7 +203,6 @@ mod tests {
     fn repo_only_files_are_rejected() {
         assert!(normalize("README.md", home(), home()).is_err());
         assert!(normalize(".dotfiles.toml", home(), home()).is_err());
-        assert!(normalize("secrets.env", home(), home()).is_err());
         assert!(normalize(".git", home(), home()).is_err());
         assert!(normalize(".git/config", home(), home()).is_err());
     }
