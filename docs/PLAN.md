@@ -29,7 +29,7 @@ Each of these was chosen against an alternative, and the reason is the part that
 
 **Copy engine, not symlinks.** Stow/yadm-style symlinks would delete most of this design, but the tools being backed up (Codex, Warp, OpenCode) rewrite their own config files with write-temp-then-rename. That replaces the symlink with a real file, leaving the repo untouched and `git status` clean — an invisible backup failure. Copy mode sees the drift, which is the entire value of the tool.
 
-**The repo mirrors `$HOME` exactly.** Item path == repo path. `dotfiles push .agents` from `~` writes `chof64/dotfiles/.agents/`. From `~/Developer/test` it writes `Developer/test/.agents/`. Selectors resolve against cwd, then are made home-relative. Absolute paths are rejected; `..` escaping `$HOME` is rejected.
+**The repo mirrors `$HOME` exactly.** Item path == repo path. `dotfiles push .agents` from `~` writes `chof64/dotfiles/.agents/`. From `~/Developer/test` it writes `Developer/test/.agents/`. Selectors resolve against cwd, then are made home-relative. Paths outside `$HOME` (absolute or via `..`) are rejected.
 
 **One tool-managed config file upstream.** `.dotfiles.toml` holds the item list and per-item options. It is rewritten whole by the tool, so comments are lost and unknown keys are dropped — accepted, in exchange for one file.
 
@@ -198,7 +198,7 @@ Flags: `-v` (list affected paths).
 
 - **Hard deny, any depth:** `.git/`, `auth.json`, `*.lock`, `*.sqlite`, `*.sqlite-wal`, `*.sqlite-shm`, `.DS_Store`, `installation_id`, `history.jsonl`, `sessions/`, `logs/`, `backups/`, `*.pulled` (never pushed).
 - **Empty push refused.** An item resolving to zero files is an error unless `--allow-empty`; this catches a reinstall wiping a config dir.
-- **Path guard.** No absolute paths, no `..` escaping `$HOME`, no symlinked target escaping `$HOME` (`EvalSymlinks` check).
+- **Path guard.** No paths outside `$HOME` (absolute or via `..`), no symlinked target escaping `$HOME` (`EvalSymlinks` check).
 - **Symlinks inside an item are skipped on push** and reported. The only symlinks recreated on pull are the `[links]` entries; nothing else is synthesized.
 - **Cache reset on error.** Any failure resets the cache working tree; nothing is committed from a half-applied state.
 - **`lean` is the only destructive path** and is never the default.
@@ -228,7 +228,7 @@ Release profile: `strip`, `lto = true`, `codegen-units = 1`.
 
 Notes:
 - `BTreeMap<String, ItemOptions>` for items → deterministic file output.
-- `Path::components()` drives normalization; `RootDir`/`Prefix` rejected, `ParentDir` must not escape home.
+- `Path::components()` drives normalization; paths outside `$HOME` (absolute or via `ParentDir`) are rejected.
 - `anyhow::Context` on every `?`.
 - Logic in `lib.rs` so tests call functions, not the binary.
 
@@ -237,7 +237,7 @@ Notes:
 ## 8. Testing
 
 Unit:
-1. `normalize_path` — `~/x` and `x` agree; `..` escaping home errors; absolute errors.
+1. `normalize_path` — `~/x`, `$HOME/x`, and `x` agree; `..` or absolute paths outside `$HOME` error.
 2. Config round-trip — serialized output contains `[items.".agents"]`; two serializations are byte-identical.
 3. Render/reverse-render — round-trip is identity for `{{HOME}}`.
 

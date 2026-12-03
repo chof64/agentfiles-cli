@@ -413,3 +413,69 @@ fn empty_selectors_are_rejected_and_fetch_checks_links_drift() {
     .unwrap();
     assert!(!commands::fetch(&env.ctx, Vec::new(), false).unwrap());
 }
+
+#[test]
+fn absolute_paths_inside_home_work_across_commands_and_outside_fails() {
+    let env = setup_env();
+    std::fs::create_dir_all(env.ctx.home.join(".agents")).unwrap();
+    std::fs::write(env.ctx.home.join(".agents/AGENTS.md"), "hello\n").unwrap();
+
+    let outside = env._tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    assert!(commands::add(&env.ctx, vec![outside.to_string_lossy().into()], Vec::new()).is_err());
+
+    let abs_agents = env.ctx.home.join(".agents").to_string_lossy().to_string();
+    commands::add(&env.ctx, vec![abs_agents.clone()], Vec::new()).unwrap();
+    assert!(env.ctx.load().unwrap().is_tracked(".agents"));
+
+    commands::push(&env.ctx, vec![abs_agents.clone()], push_flags()).unwrap();
+    assert!(!commands::fetch(&env.ctx, vec![abs_agents.clone()], false).unwrap());
+
+    std::fs::remove_dir_all(env.ctx.home.join(".agents")).unwrap();
+    commands::pull(
+        &env.ctx,
+        vec![abs_agents.clone()],
+        PullFlags {
+            dry_run: false,
+            on_conflict: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(env.ctx.home.join(".agents/AGENTS.md")).unwrap(),
+        "hello\n"
+    );
+
+    commands::remove(&env.ctx, vec![abs_agents.clone()]).unwrap();
+    assert!(!env.ctx.load().unwrap().is_tracked(".agents"));
+
+    commands::remote_remove(&env.ctx, vec![abs_agents]).unwrap();
+    let upstream = RepoConfig::load(&env.ctx.cache.join(".dotfiles.toml")).unwrap();
+    assert!(!upstream.items.contains_key(".agents"));
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_tilde_expansion_add_works_from_outside_home() {
+    let env = setup_env();
+    std::fs::create_dir_all(env.ctx.home.join(".agents")).unwrap();
+    std::fs::write(env.ctx.home.join(".agents/AGENTS.md"), "hello\n").unwrap();
+
+    let output = Command::new("sh")
+        .args([
+            "-c",
+            r#""$1" add ~/.agents"#,
+            "--",
+            env!("CARGO_BIN_EXE_dotfiles"),
+        ])
+        .env("HOME", &env.ctx.home)
+        .current_dir(env._tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(env.ctx.load().unwrap().is_tracked(".agents"));
+}

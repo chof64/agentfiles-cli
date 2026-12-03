@@ -9,31 +9,54 @@ pub fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(home))
 }
 
-/// Resolve a CLI selector against `cwd` and return it relative to `home`.
+/// Resolve a CLI selector (relative to `cwd`, `~`-prefixed, or absolute within `$HOME`)
+/// and return it relative to `home`.
 ///
 /// The repository mirrors `$HOME`, so every item path is home-relative.
 pub fn normalize(selector: &str, cwd: &Path, home: &Path) -> Result<String> {
-    // `cwd` is physical, so compare against a physical home too.
-    let home = std::fs::canonicalize(home).unwrap_or_else(|_| lexical(home));
-    let home = home.as_path();
+    // `cwd` is physical, so compare against a physical home too while still
+    // accepting logical `$HOME` prefixes (e.g. when the shell expands `~`).
+    let lex_home = lexical(home);
+    let canon_home = std::fs::canonicalize(home).unwrap_or_else(|_| lex_home.clone());
     let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| lexical(cwd));
 
+    let is_absolute = Path::new(selector).is_absolute();
     let expanded = if selector == "~" || selector.starts_with("~/") {
-        home.join(selector[1..].trim_start_matches('/'))
-    } else if Path::new(selector).is_absolute() {
-        anyhow::bail!("{selector}: paths are relative to $HOME; absolute paths are not supported");
+        canon_home.join(selector[1..].trim_start_matches('/'))
+    } else if is_absolute {
+        PathBuf::from(selector)
     } else {
         cwd.join(selector)
     };
 
     let resolved = lexical(&expanded);
-    let relative = resolved.strip_prefix(home).map_err(|_| {
-        anyhow::anyhow!(
+    let relative = if is_absolute {
+        resolved
+            .strip_prefix(&lex_home)
+            .or_else(|_| resolved.strip_prefix(&canon_home))
+            .map(Path::to_path_buf)
+            .ok()
+            .or_else(|| {
+                canonicalize_existing_prefix(&resolved)
+                    .strip_prefix(&canon_home)
+                    .map(Path::to_path_buf)
+                    .ok()
+            })
+    } else {
+        resolved
+            .strip_prefix(&canon_home)
+            .or_else(|_| resolved.strip_prefix(&lex_home))
+            .map(Path::to_path_buf)
+            .ok()
+    }
+    .with_context(|| {
+        format!(
             "{selector}: outside $HOME ({}), the repository mirrors $HOME",
-            home.display()
+            lex_home.display()
         )
     })?;
 
+    let resolved_in_home = canon_home.join(&relative);
     let relative = relative.to_string_lossy().replace('\\', "/");
     if relative.is_empty() || relative == "." {
         anyhow::bail!("{selector}: cannot target $HOME itself");
@@ -49,7 +72,7 @@ pub fn normalize(selector: &str, cwd: &Path, home: &Path) -> Result<String> {
         anyhow::bail!("{selector}: matches hard-deny list");
     }
 
-    ensure_within_home(&resolved, home, selector)?;
+    ensure_within_home(&resolved_in_home, &canon_home, selector)?;
 
     Ok(relative)
 }
@@ -133,6 +156,18 @@ fn resolve_symlink_target(
     Ok(lex_target)
 }
 
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    for anc in path.ancestors() {
+        if anc.exists()
+            && let Ok(real) = std::fs::canonicalize(anc)
+        {
+            let tail = path.strip_prefix(anc).unwrap_or(Path::new(""));
+            return lexical(&real.join(tail));
+        }
+    }
+    path.to_path_buf()
+}
+
 fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -184,14 +219,38 @@ mod tests {
     }
 
     #[test]
-    fn absolute_is_rejected() {
+    fn absolute_outside_home_is_rejected() {
         assert!(normalize("/etc/passwd", home(), home()).is_err());
+        assert!(normalize("/Users/me2/.agents", home(), home()).is_err());
+        assert!(normalize("/Users/me/../other/.agents", home(), home()).is_err());
+    }
+
+    #[test]
+    fn absolute_inside_home_is_normalized() {
+        assert_eq!(
+            normalize("/Users/me/.agents", home(), home()).unwrap(),
+            ".agents"
+        );
+        assert_eq!(
+            normalize("/Users/me/.agents/", home(), home()).unwrap(),
+            ".agents"
+        );
+        assert_eq!(
+            normalize("/Users/me/.codex/config.toml", Path::new("/tmp"), home()).unwrap(),
+            ".codex/config.toml"
+        );
+        assert_eq!(
+            normalize("/Users/me/sub/../.agents", home(), home()).unwrap(),
+            ".agents"
+        );
     }
 
     #[test]
     fn home_itself_is_rejected() {
         assert!(normalize(".", home(), home()).is_err());
         assert!(normalize("~", home(), home()).is_err());
+        assert!(normalize("/Users/me", home(), home()).is_err());
+        assert!(normalize("/Users/me/", home(), home()).is_err());
     }
 
     #[test]
@@ -229,9 +288,55 @@ mod tests {
         assert!(normalize("file_link", &home, &home).is_err());
         assert!(normalize("out/newfile", &home, &home).is_err());
         assert!(normalize("dangling_out", &home, &home).is_err());
+        assert!(normalize(&home.join("file_link").to_string_lossy(), &home, &home).is_err());
+        assert!(normalize(&home.join("out/newfile").to_string_lossy(), &home, &home).is_err());
+        assert!(normalize(&home.join("dangling_out").to_string_lossy(), &home, &home).is_err());
         assert_eq!(
             normalize("dangling_in", &home, &home).unwrap(),
             "dangling_in"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_home_accepts_logical_and_canonical_absolute_paths() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_home = tmp.path().join("real_home");
+        let link_home = tmp.path().join("link_home");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(real_home.join(".agents")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "x").unwrap();
+        symlink(&real_home, &link_home).unwrap();
+        symlink(&outside, real_home.join("out")).unwrap();
+
+        assert_eq!(
+            normalize(
+                &format!("{}/.agents", link_home.display()),
+                tmp.path(),
+                &link_home
+            )
+            .unwrap(),
+            ".agents"
+        );
+        assert_eq!(
+            normalize(
+                &format!("{}/.agents", real_home.display()),
+                tmp.path(),
+                &link_home
+            )
+            .unwrap(),
+            ".agents"
+        );
+        assert!(
+            normalize(
+                &format!("{}/out/secret.txt", link_home.display()),
+                tmp.path(),
+                &link_home
+            )
+            .is_err()
         );
     }
 }
