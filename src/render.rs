@@ -56,10 +56,7 @@ mod tests {
     #[test]
     fn unknown_placeholders_pass_through() {
         assert_eq!(renderer().render(b"token={{TOKEN}}"), b"token={{TOKEN}}");
-        assert_eq!(
-            renderer().reverse(b"token={{TOKEN}}"),
-            b"token={{TOKEN}}"
-        );
+        assert_eq!(renderer().reverse(b"token={{TOKEN}}"), b"token={{TOKEN}}");
     }
 
     #[test]

@@ -2,12 +2,7 @@ use anyhow::{Context, Result};
 use std::path::{Component, Path, PathBuf};
 
 /// Files that belong to the repository itself and can never be sync items.
-pub const REPO_ONLY: &[&str] = &[
-    "README.md",
-    ".dotfiles.toml",
-    ".gitignore",
-    "install.sh",
-];
+pub const REPO_ONLY: &[&str] = &["README.md", ".dotfiles.toml", ".gitignore", "install.sh"];
 
 pub fn home() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").context("HOME is not set")?;
