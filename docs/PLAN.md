@@ -43,7 +43,7 @@ Each of these was chosen against an alternative, and the reason is the part that
 
 **Two truths.** Upstream items (`remote-list`) and locally tracked items (`list`) are different sets. `pull` tracks; `add` tracks; `remove` untracks locally only; `remote-remove` deletes upstream only.
 
-**Templating.** Repo files may contain `{{HOME}}` and `{{NAME}}` placeholders. `pull` renders them; `push` reverse-renders the home dir and every value in `secrets.env` back to placeholders. If an item's upstream copy contains a placeholder and `secrets.env` is absent, `push` **fails** for that item — a warning is not enough, a token in git history is permanent.
+**Templating.** Repo files may contain the `{{HOME}}` placeholder. `pull` renders it; `push` reverse-renders the home dir back to the placeholder.
 
 **The cache clone is disposable.** `$HOME` is the only source of truth. The cache at `~/.local/share/dotfiles/repo` can be reset and re-cloned at any time, so no operation needs to be crash-safe, resumable, or transactional.
 
@@ -107,7 +107,7 @@ Key = link path, value = link target, both home-relative. `pull` creates them (a
 
 Never valid items, never deleted by `lean`, never pushed as item content:
 
-`README.md`, `.dotfiles.toml`, `.gitignore`, `install.sh`, `secrets.env.example`
+`README.md`, `.dotfiles.toml`, `.gitignore`, `install.sh`
 
 ---
 
@@ -136,7 +136,7 @@ Never valid items, never deleted by `lean`, never pushed as item content:
 1. `gh auth status` preflight.
 2. Resolve remote: argument → existing local config → `chof64/dotfiles`.
 3. `gh repo view`:
-   - **missing** → `gh repo create <remote> --private`; scaffold `README.md`, `.dotfiles.toml`, `.gitignore`, `install.sh`, `secrets.env.example`; commit and push.
+   - **missing** → `gh repo create <remote> --private`; scaffold `README.md`, `.dotfiles.toml`, `.gitignore`, `install.sh`; commit and push.
    - **exists, `.dotfiles.toml` present** → adopt.
    - **exists, `.dotfiles.toml` absent** → unmanaged repo, ask:
      - `cancel` (default) — bind nothing, exit 1
@@ -168,7 +168,7 @@ Flags: `--dry-run` (print `+a ~m -d` per item and exit), `--no-prune`, `--force`
 ### pull
 
 1. `git fetch` in cache.
-2. Per item: walk upstream, render `{{HOME}}`/secrets, compare with local.
+2. Per item: walk upstream, render `{{HOME}}`, compare with local.
 3. Conflict handling: `suffix` writes incoming to `<path>.pulled` and leaves the original; `overwrite` backs up then replaces. Identical files are no-ops.
 4. Create parent directories as needed.
 5. Recreate any `[links]` entry whose path is missing or wrong.
@@ -198,7 +198,6 @@ Flags: `-v` (list affected paths).
 
 - **Hard deny, any depth:** `.git/`, `auth.json`, `*.lock`, `*.sqlite`, `*.sqlite-wal`, `*.sqlite-shm`, `.DS_Store`, `installation_id`, `history.jsonl`, `sessions/`, `logs/`, `backups/`, `*.pulled` (never pushed).
 - **Empty push refused.** An item resolving to zero files is an error unless `--allow-empty`; this catches a reinstall wiping a config dir.
-- **Secrets fail closed.** Placeholder upstream + missing `secrets.env` = error for that item.
 - **Path guard.** No absolute paths, no `..` escaping `$HOME`, no symlinked target escaping `$HOME` (`EvalSymlinks` check).
 - **Symlinks inside an item are skipped on push** and reported. The only symlinks recreated on pull are the `[links]` entries; nothing else is synthesized.
 - **Cache reset on error.** Any failure resets the cache working tree; nothing is committed from a half-applied state.
@@ -219,7 +218,7 @@ src/config.rs         .dotfiles.toml + local config structs
 src/path.rs           home-relative normalization, ~ expansion
 src/repo.rs           disposable cache clone, git/gh Command wrappers
 src/sync.rs           walk, copy, compare, conflict modes
-src/render.rs         {{HOME}} / {{SECRET}} substitution
+src/render.rs         {{HOME}} substitution
 tests/roundtrip.rs    temp $HOME + bare repo: add → push → pull
 ```
 
@@ -240,7 +239,7 @@ Notes:
 Unit:
 1. `normalize_path` — `~/x` and `x` agree; `..` escaping home errors; absolute errors.
 2. Config round-trip — serialized output contains `[items.".agents"]`; two serializations are byte-identical.
-3. Render/reverse-render — round-trip is identity for `{{HOME}}` and a known secret.
+3. Render/reverse-render — round-trip is identity for `{{HOME}}`.
 
 Integration (`tests/roundtrip.rs`):
 4. Temp `$HOME` + local bare repo: `add` → `push` → wipe → `pull` restores bytes and tracked list.
