@@ -15,15 +15,19 @@ Paths are relative to `$HOME`, and the repository mirrors `$HOME` exactly: `dotf
 
 ## Install
 
-Prebuilt binaries are attached to every [release](https://github.com/chof64/dotfiles-cli/releases/latest): `dotfiles-aarch64-apple-darwin`, `dotfiles-x86_64-apple-darwin`, and `dotfiles-x86_64-unknown-linux-gnu`.
-
 ```sh
-mkdir -p ~/.local/bin
-curl -fsSL https://github.com/chof64/dotfiles-cli/releases/latest/download/dotfiles-aarch64-apple-darwin.tar.gz \
-  | tar xz -C ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh
 ```
 
-Swap the target name for your platform, and make sure `~/.local/bin` is on `PATH`. From source:
+Installs the latest release to `~/.local/bin`; re-run the same line to upgrade. Uninstall with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh -s -- --uninstall
+```
+
+That removes the binary and all local state (`~/.config/dotfiles`, `~/.local/share/dotfiles`, `~/.local/state/dotfiles`).
+
+Prebuilt binaries are also attached to every [release](https://github.com/chof64/dotfiles-cli/releases/latest) for manual download: `dotfiles-aarch64-apple-darwin`, `dotfiles-x86_64-apple-darwin`, and `dotfiles-x86_64-unknown-linux-gnu`. From source:
 
 ```sh
 cargo install --git https://github.com/chof64/dotfiles-cli

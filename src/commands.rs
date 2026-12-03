@@ -210,7 +210,8 @@ const REPOSITORY_INSTALL_SH: &str = "\
 #!/usr/bin/env bash
 set -euo pipefail
 command -v dotfiles >/dev/null || {
-  echo 'install dotfiles-cli first: cargo install dotfiles-cli' >&2
+  echo 'dotfiles-cli is not installed. Install it with:' >&2
+  echo '  curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh' >&2
   exit 1
 }
 dotfiles setup \"${1:-chof64/dotfiles}\"
