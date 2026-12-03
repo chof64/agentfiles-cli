@@ -1,6 +1,6 @@
 [package]
 name = "dotfiles-cli"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Sync dotfiles and agent configs to one private GitHub repository"
 license = "MIT"
