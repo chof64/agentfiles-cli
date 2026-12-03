@@ -25,9 +25,12 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    concurrency:
+      group: release-pr-${{ github.ref }}
+      cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -38,8 +41,9 @@ jobs:
         with:
           command: release-pr
         env:
-          # GITHUB_TOKEN cannot trigger workflows, so the release PR would get no CI.
-          # Set RELEASE_PLZ_TOKEN (a PAT with contents + pull requests write) to fix that.
+          # GITHUB_TOKEN cannot trigger workflows, so with the fallback below the
+          # release PR gets no CI checks. Add RELEASE_PLZ_TOKEN (a PAT with contents
+          # + pull requests write) to get them, then drop the fallback.
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
 
   release:
@@ -52,7 +56,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -93,7 +97,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release.outputs.tag }}
 
