@@ -1,0 +1,5 @@
+[workspace]
+# Versions come from git tags, nothing is published to a cargo registry.
+git_only = true
+# The lib is internal; its API is not a compatibility surface.
+semver_check = false

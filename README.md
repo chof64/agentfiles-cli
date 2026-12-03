@@ -13,6 +13,26 @@ dotfiles fetch .agents -v           # compare without changing anything
 
 Paths are relative to `$HOME`, and the repository mirrors `$HOME` exactly: `dotfiles push .agents` from `~/Developer/test` writes `Developer/test/.agents/` upstream.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh
+```
+
+Installs the latest release to `~/.local/bin`; re-run the same line to upgrade. Uninstall with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh -s -- --uninstall
+```
+
+That removes the binary and all local state (`~/.config/dotfiles`, `~/.local/share/dotfiles`, `~/.local/state/dotfiles`).
+
+Prebuilt binaries are also attached to every [release](https://github.com/chof64/dotfiles-cli/releases/latest) for manual download: `dotfiles-aarch64-apple-darwin`, `dotfiles-x86_64-apple-darwin`, and `dotfiles-x86_64-unknown-linux-gnu`. From source:
+
+```sh
+cargo install --git https://github.com/chof64/dotfiles-cli
+```
+
 ## Commands
 
 | Command | Behaviour |
