@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.2](https://github.com/chof64/dotfiles-cli/compare/v0.1.1...v0.1.2) - 2026-12-03
+## [0.1.2](https://github.com/chof64/agentfiles-cli/compare/v0.1.1...v0.1.2) - 2026-12-03
 
 ### Other
 
