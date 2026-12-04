@@ -21,13 +21,6 @@ impl Harness {
         Harness::Opencode,
     ];
 
-    pub const STANDARD_SKILLS: [Harness; 4] = [
-        Harness::Antigravity,
-        Harness::Codex,
-        Harness::Gemini,
-        Harness::Opencode,
-    ];
-
     pub fn as_str(self) -> &'static str {
         match self {
             Harness::Antigravity => "antigravity",
@@ -38,22 +31,8 @@ impl Harness {
         }
     }
 
-    pub fn uses_standard_skills(self) -> bool {
-        !matches!(self, Harness::Claude)
-    }
-
     pub fn standard_skills_dir(home: &Path) -> PathBuf {
         home.join(".agents/skills")
-    }
-
-    pub fn custom_skills_dir(self, home: &Path) -> PathBuf {
-        match self {
-            Harness::Antigravity => home.join(".gemini/config/skills"),
-            Harness::Claude => home.join(".claude/skills"),
-            Harness::Codex => home.join(".codex/skills"),
-            Harness::Gemini => home.join(".gemini/skills"),
-            Harness::Opencode => home.join(".config/opencode/skills"),
-        }
     }
 
     pub fn standard_instructions_path(home: &Path) -> PathBuf {
@@ -141,22 +120,12 @@ pub enum Target {
 mod tests {
     use super::*;
 
-    fn assert_standard_harness_paths(
-        harness: Harness,
-        mcp_rel: &str,
-        custom_skills_rel: &str,
-        instructions_rel: &str,
-    ) {
+    fn assert_standard_harness_paths(harness: Harness, mcp_rel: &str, instructions_rel: &str) {
         let home = Path::new("/tmp/test-home");
         assert_eq!(harness.mcp_config_path(home), home.join(mcp_rel));
-        assert!(harness.uses_standard_skills());
         assert_eq!(
             Harness::standard_skills_dir(home),
             home.join(".agents/skills")
-        );
-        assert_eq!(
-            harness.custom_skills_dir(home),
-            home.join(custom_skills_rel)
         );
         assert_eq!(harness.instructions_path(home), home.join(instructions_rel));
     }
@@ -166,7 +135,6 @@ mod tests {
         assert_standard_harness_paths(
             Harness::Antigravity,
             ".gemini/config/mcp_config.json",
-            ".gemini/config/skills",
             ".gemini/AGENTS.md",
         );
     }
@@ -176,7 +144,6 @@ mod tests {
         assert_standard_harness_paths(
             Harness::Opencode,
             ".config/opencode/opencode.json",
-            ".config/opencode/skills",
             ".config/opencode/AGENTS.md",
         );
     }

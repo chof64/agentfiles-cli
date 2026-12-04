@@ -7,4 +7,4 @@ pub mod mcp;
 pub mod prompt;
 pub mod render;
 pub mod repo;
-pub mod skill;
+pub mod skills;

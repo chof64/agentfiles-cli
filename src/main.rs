@@ -3,7 +3,7 @@ use agentfiles_cli::harness::{Harness, McpTarget, Target};
 use agentfiles_cli::instructions;
 use agentfiles_cli::mcp::{self, McpAddSpec};
 use agentfiles_cli::prompt::ConfirmPolicy;
-use agentfiles_cli::skill;
+use agentfiles_cli::skills::{self, RemoveOptions, RemoveScope, SyncOptions};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
@@ -35,10 +35,10 @@ enum Command {
         #[command(subcommand)]
         command: McpCommand,
     },
-    /// Manage agent skills in the library and local harnesses
-    Skill {
+    /// Manage canonical skills (~/.agents/skills/) against the remote library
+    Skills {
         #[command(subcommand)]
-        command: SkillCommand,
+        command: SkillsCommand,
     },
     /// Manage global agent instructions (AGENTS.md / CLAUDE.md / GEMINI.md)
     Instructions {
@@ -103,48 +103,69 @@ enum McpCommand {
 }
 
 #[derive(Subcommand)]
-enum SkillCommand {
-    /// Add an external skill to the library (owner/repo) or install a library skill with --to
-    Add {
-        /// External source (owner/repo or URL) or library skill name
-        target: String,
-        /// Specific skill name(s) to fetch from an external source
-        #[arg(long = "skill")]
-        skills: Vec<String>,
-        /// Install immediately to target harness(es)
-        #[arg(long, value_delimiter = ',')]
-        to: Vec<Target>,
-        /// Overwrite an existing skill in the library
-        #[arg(long)]
-        force: bool,
-    },
-    /// Upload custom local skill directory/directories to the remote library
-    Upload {
-        #[arg(required = true)]
-        paths: Vec<String>,
-        /// Override the skill name in the library (single upload only)
-        #[arg(long)]
-        name: Option<String>,
-        /// Replace an existing external skill as custom
-        #[arg(long)]
-        force: bool,
-    },
-    /// List skills in the remote library and their local status
+enum SkillsCommand {
+    /// List local and library skills and their sync state
     List,
-    /// Check external library skills for upstream updates (pass --apply to update)
-    Update {
-        /// Specific skill name to check/update (defaults to all external skills)
-        name: Option<String>,
-        /// Re-fetch outdated skills, update the remote library, and refresh local copies
+    /// Show skills that differ between local and the remote library
+    Status,
+    /// Show changes between local skills and the remote library
+    Diff {
+        /// Specific skill name to diff (defaults to all non-synced skills)
+        skill: Option<String>,
+        /// Show file change summary only without unified diffs
         #[arg(long)]
-        apply: bool,
+        stat: bool,
     },
-    /// Remove a skill from local target(s) (--from) or from the remote library
+    /// Push local skill(s) to the remote library
+    Push {
+        /// Specific skill name to push (opens multi-select if omitted)
+        skill: Option<String>,
+        /// Push all non-conflicting local changes without multi-select
+        #[arg(long, conflicts_with = "skill")]
+        all: bool,
+        /// Preview changes without writing or pushing
+        #[arg(long)]
+        dry_run: bool,
+        /// Overwrite remote changes on conflicted skills
+        #[arg(long)]
+        force: bool,
+        /// Skip confirmation prompts
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Pull skill(s) from the remote library into ~/.agents/skills/
+    Pull {
+        /// Specific skill name to pull (opens multi-select if omitted)
+        skill: Option<String>,
+        /// Pull all non-conflicting remote changes without multi-select
+        #[arg(long, conflicts_with = "skill")]
+        all: bool,
+        /// Preview changes without writing locally
+        #[arg(long)]
+        dry_run: bool,
+        /// Overwrite local changes on conflicted skills
+        #[arg(long)]
+        force: bool,
+        /// Skip confirmation prompts
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Remove a skill locally, from the remote library, or both
     Remove {
-        name: String,
-        /// Remove only from the specified local target(s)
-        #[arg(long, value_delimiter = ',')]
-        from: Vec<Target>,
+        /// Specific skill name to remove (opens selection if omitted)
+        skill: Option<String>,
+        /// Remove only the local skill
+        #[arg(long, group = "scope")]
+        local: bool,
+        /// Remove only from the remote library
+        #[arg(long, group = "scope")]
+        remote: bool,
+        /// Remove both locally and from the remote library
+        #[arg(long, group = "scope")]
+        both: bool,
+        /// Preview removal without modifying files
+        #[arg(long)]
+        dry_run: bool,
         /// Skip confirmation prompts
         #[arg(short, long)]
         yes: bool,
@@ -239,31 +260,81 @@ fn run() -> Result<()> {
                 mcp::import(&ctx, harness, force)
             }
         },
-        Command::Skill { command } => match command {
-            SkillCommand::Add {
-                target,
-                skills,
-                to,
+        Command::Skills { command } => match command {
+            SkillsCommand::List => {
+                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
+                skills::list(&ctx)
+            }
+            SkillsCommand::Status => {
+                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
+                skills::status(&ctx)
+            }
+            SkillsCommand::Diff { skill, stat } => {
+                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
+                skills::diff(&ctx, skill, stat)
+            }
+            SkillsCommand::Push {
+                skill,
+                all,
+                dry_run,
                 force,
+                yes,
             } => {
-                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
-                skill::add(&ctx, &target, skills, to, force)
-            }
-            SkillCommand::Upload { paths, name, force } => {
-                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
-                skill::upload(&ctx, paths, name, force)
-            }
-            SkillCommand::List => {
-                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
-                skill::list(&ctx)
-            }
-            SkillCommand::Update { name, apply } => {
-                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
-                skill::update(&ctx, name, apply)
-            }
-            SkillCommand::Remove { name, from, yes } => {
                 let ctx = Context::discover(confirm_policy(yes))?;
-                skill::remove(&ctx, &name, from)
+                skills::push(
+                    &ctx,
+                    SyncOptions {
+                        skill,
+                        all,
+                        dry_run,
+                        force,
+                    },
+                )
+            }
+            SkillsCommand::Pull {
+                skill,
+                all,
+                dry_run,
+                force,
+                yes,
+            } => {
+                let ctx = Context::discover(confirm_policy(yes))?;
+                skills::pull(
+                    &ctx,
+                    SyncOptions {
+                        skill,
+                        all,
+                        dry_run,
+                        force,
+                    },
+                )
+            }
+            SkillsCommand::Remove {
+                skill,
+                local,
+                remote,
+                both,
+                dry_run,
+                yes,
+            } => {
+                let scope = if local {
+                    Some(RemoveScope::Local)
+                } else if remote {
+                    Some(RemoveScope::Remote)
+                } else if both {
+                    Some(RemoveScope::Both)
+                } else {
+                    None
+                };
+                let ctx = Context::discover(confirm_policy(yes))?;
+                skills::remove(
+                    &ctx,
+                    RemoveOptions {
+                        skill,
+                        scope,
+                        dry_run,
+                    },
+                )
             }
         },
         Command::Instructions { command } => match command {
