@@ -141,25 +141,43 @@ pub enum Target {
 mod tests {
     use super::*;
 
-    #[test]
-    fn antigravity_paths_match_validated_locations() {
+    fn assert_standard_harness_paths(
+        harness: Harness,
+        mcp_rel: &str,
+        custom_skills_rel: &str,
+        instructions_rel: &str,
+    ) {
         let home = Path::new("/tmp/test-home");
-        assert_eq!(
-            Harness::Antigravity.mcp_config_path(home),
-            home.join(".gemini/config/mcp_config.json")
-        );
-        assert!(Harness::Antigravity.uses_standard_skills());
+        assert_eq!(harness.mcp_config_path(home), home.join(mcp_rel));
+        assert!(harness.uses_standard_skills());
         assert_eq!(
             Harness::standard_skills_dir(home),
             home.join(".agents/skills")
         );
         assert_eq!(
-            Harness::Antigravity.custom_skills_dir(home),
-            home.join(".gemini/config/skills")
+            harness.custom_skills_dir(home),
+            home.join(custom_skills_rel)
         );
-        assert_eq!(
-            Harness::Antigravity.instructions_path(home),
-            home.join(".gemini/AGENTS.md")
+        assert_eq!(harness.instructions_path(home), home.join(instructions_rel));
+    }
+
+    #[test]
+    fn antigravity_paths_match_validated_locations() {
+        assert_standard_harness_paths(
+            Harness::Antigravity,
+            ".gemini/config/mcp_config.json",
+            ".gemini/config/skills",
+            ".gemini/AGENTS.md",
+        );
+    }
+
+    #[test]
+    fn opencode_paths_match_validated_locations() {
+        assert_standard_harness_paths(
+            Harness::Opencode,
+            ".config/opencode/opencode.json",
+            ".config/opencode/skills",
+            ".config/opencode/AGENTS.md",
         );
     }
 }
