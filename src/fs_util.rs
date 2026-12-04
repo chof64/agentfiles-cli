@@ -7,7 +7,7 @@ use walkdir::WalkDir;
 
 const DENY_DIRS: &[&str] = &[".git", "node_modules", "sessions", "logs", "backups"];
 const DENY_FILES: &[&str] = &["auth.json", "installation_id", "history.jsonl", ".DS_Store"];
-const DENY_SUFFIXES: &[&str] = &[".lock", ".sqlite", ".sqlite-wal", ".sqlite-shm", ".pulled"];
+const DENY_SUFFIXES: &[&str] = &[".lock", ".sqlite", ".sqlite-wal", ".sqlite-shm"];
 
 pub fn home() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").context("HOME is not set")?;
