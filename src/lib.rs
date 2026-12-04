@@ -1,6 +1,10 @@
 pub mod commands;
 pub mod config;
-pub mod path;
+pub mod fs_util;
+pub mod harness;
+pub mod instructions;
+pub mod mcp;
+pub mod prompt;
 pub mod render;
 pub mod repo;
-pub mod sync;
+pub mod skill;

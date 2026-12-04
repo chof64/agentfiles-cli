@@ -1,59 +1,53 @@
+use crate::fs_util;
 use anyhow::{Context, Result};
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Conflict {
-    /// Leave the local file alone and write the incoming copy to `<path>.pulled`.
-    #[default]
-    Suffix,
-    /// Back up the local file and replace it.
-    Overwrite,
+/// `~/.config/agentfiles/config.json` — the only persistent local file for agentfiles itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalConfig {
+    pub remote: String,
+    pub branch: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ItemOptions {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclude: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_conflict: Option<Conflict>,
-}
+impl LocalConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
 
-impl ItemOptions {
-    pub fn conflict(&self) -> Conflict {
-        self.on_conflict.unwrap_or_default()
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = serde_json::to_string_pretty(self).context("serializing local config")?;
+        fs_util::write_atomic(path, format!("{text}\n").as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
     }
 }
 
-/// `.dotfiles.toml` — the repository's single tool-managed file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RepoConfig {
-    #[serde(default = "version")]
+/// `agentfiles.toml` — repository manifest and skill provenance metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryManifest {
+    #[serde(default = "default_version")]
     pub version: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub items: BTreeMap<String, ItemOptions>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub links: BTreeMap<String, String>,
+    pub skills: BTreeMap<String, SkillRecord>,
 }
 
-fn version() -> u32 {
+fn default_version() -> u32 {
     1
 }
 
-impl Default for RepoConfig {
+impl Default for LibraryManifest {
     fn default() -> Self {
         Self {
-            version: 1,
-            items: BTreeMap::new(),
-            links: BTreeMap::new(),
+            version: default_version(),
+            skills: BTreeMap::new(),
         }
     }
 }
 
-impl RepoConfig {
+impl LibraryManifest {
     pub fn load(path: &Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -69,66 +63,84 @@ impl RepoConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let text = toml::to_string(self).context("serializing repository config")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+        let text = toml::to_string_pretty(self).context("serializing library manifest")?;
+        fs_util::write_atomic(path, text.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
     }
 }
 
-/// `~/.config/dotfiles/config.json` — this machine only.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LocalConfig {
-    pub remote: String,
-    pub branch: String,
-    pub cache: PathBuf,
-    #[serde(default)]
-    pub tracked: Vec<String>,
-    #[serde(default)]
-    pub items: BTreeMap<String, ItemOptions>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "origin", rename_all = "lowercase")]
+pub enum SkillRecord {
+    Custom,
+    External {
+        source: String,
+        source_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        r#ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skill_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skill_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computed_hash: Option<String>,
+    },
 }
 
-impl LocalConfig {
+/// `mcps.toml` — canonical MCP server catalog in the remote library.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpCatalog {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcps: BTreeMap<String, McpServer>,
+}
+
+impl McpCatalog {
     pub fn load(path: &Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    pub fn load_or_default(path: &Path) -> Result<Self> {
+        if path.exists() {
+            Self::load(path)
+        } else {
+            Ok(Self::default())
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let text = serde_json::to_string_pretty(self).context("serializing local config")?;
-        std::fs::write(path, format!("{text}\n"))
+        let text = toml::to_string_pretty(self).context("serializing MCP catalog")?;
+        fs_util::write_atomic(path, text.as_bytes())
             .with_context(|| format!("writing {}", path.display()))
     }
+}
 
-    pub fn is_tracked(&self, path: &str) -> bool {
-        self.tracked.iter().any(|item| item == path)
-    }
-
-    pub fn track(&mut self, path: &str) {
-        if !self.is_tracked(path) {
-            self.tracked.push(path.to_string());
-            self.tracked.sort();
-        }
-    }
-
-    pub fn untrack(&mut self, path: &str) {
-        self.tracked.retain(|item| item != path);
-        self.items.remove(path);
-    }
-
-    /// Local options win; otherwise inherit what upstream declares.
-    pub fn options_for(&self, path: &str, upstream: &RepoConfig) -> ItemOptions {
-        self.items
-            .get(path)
-            .or_else(|| upstream.items.get(path))
-            .cloned()
-            .unwrap_or_default()
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "transport", rename_all = "lowercase")]
+pub enum McpServer {
+    Stdio {
+        command: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        env_vars: Vec<String>,
+    },
+    Remote {
+        url: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        headers: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env_headers: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bearer_token_env_var: Option<String>,
+    },
 }
 
 #[cfg(test)]
@@ -136,69 +148,70 @@ mod tests {
     use super::*;
 
     #[test]
-    fn items_serialize_with_quoted_dotted_keys_and_are_stable() {
-        let mut config = RepoConfig::default();
-        config
-            .items
-            .insert(".agents".into(), ItemOptions::default());
-        config.items.insert(
-            ".codex/config.toml".into(),
-            ItemOptions {
-                exclude: vec!["auth.json".into()],
-                on_conflict: Some(Conflict::Overwrite),
+    fn manifest_round_trip_is_deterministic() {
+        let mut manifest = LibraryManifest::default();
+        manifest
+            .skills
+            .insert("my-custom".into(), SkillRecord::Custom);
+        manifest.skills.insert(
+            "agent-desktop".into(),
+            SkillRecord::External {
+                source: "vercel-labs/agent-desktop".into(),
+                source_type: "github".into(),
+                source_url: Some("https://github.com/vercel-labs/agent-desktop.git".into()),
+                r#ref: None,
+                skill_path: Some("skills/agent-desktop/SKILL.md".into()),
+                skill_name: None,
+                commit: Some("abc123".into()),
+                computed_hash: Some("deadbeef".into()),
             },
         );
 
-        let first = toml::to_string(&config).unwrap();
-        let second = toml::to_string(&config).unwrap();
-
-        assert_eq!(first, second, "serialization must be deterministic");
-        assert!(first.contains("[items.\".agents\"]"), "{first}");
-        assert!(first.contains("[items.\".codex/config.toml\"]"), "{first}");
-        assert!(first.contains("on_conflict = \"overwrite\""), "{first}");
+        let a = toml::to_string_pretty(&manifest).unwrap();
+        let b = toml::to_string_pretty(&manifest).unwrap();
+        assert_eq!(a, b);
+        let parsed: LibraryManifest = toml::from_str(&a).unwrap();
+        assert_eq!(parsed, manifest);
     }
 
     #[test]
-    fn empty_options_are_not_written() {
-        let mut config = RepoConfig::default();
-        config.items.insert(".warp".into(), ItemOptions::default());
-        let text = toml::to_string(&config).unwrap();
-        assert!(!text.contains("exclude"), "{text}");
-        assert!(!text.contains("on_conflict"), "{text}");
+    fn mcp_catalog_round_trip_is_deterministic() {
+        let mut catalog = McpCatalog::default();
+        catalog.mcps.insert(
+            "ddg_search".into(),
+            McpServer::Stdio {
+                command: "uvx".into(),
+                args: vec!["ddg-mcp".into()],
+                env: BTreeMap::new(),
+                env_vars: vec!["PROXY_URL".into()],
+            },
+        );
+        catalog.mcps.insert(
+            "instabox-eupheme".into(),
+            McpServer::Remote {
+                url: "https://example.com/mcp".into(),
+                headers: BTreeMap::new(),
+                env_headers: BTreeMap::from([("X-API-Key".into(), "INSTABOX_API_KEY".into())]),
+                bearer_token_env_var: Some("API_TOKEN".into()),
+            },
+        );
+
+        let a = toml::to_string_pretty(&catalog).unwrap();
+        let b = toml::to_string_pretty(&catalog).unwrap();
+        assert_eq!(a, b);
+        let parsed: McpCatalog = toml::from_str(&a).unwrap();
+        assert_eq!(parsed, catalog);
     }
 
     #[test]
-    fn local_options_win_over_upstream() {
-        let mut local = LocalConfig {
-            remote: "o/r".into(),
+    fn local_config_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        let cfg = LocalConfig {
+            remote: "alice/.agentfiles".into(),
             branch: "main".into(),
-            cache: PathBuf::from("/tmp/cache"),
-            tracked: vec![".agents".into()],
-            items: BTreeMap::new(),
         };
-        let mut upstream = RepoConfig::default();
-        upstream.items.insert(
-            ".agents".into(),
-            ItemOptions {
-                exclude: vec!["upstream".into()],
-                on_conflict: None,
-            },
-        );
-        assert_eq!(
-            local.options_for(".agents", &upstream).exclude,
-            vec!["upstream".to_string()]
-        );
-
-        local.items.insert(
-            ".agents".into(),
-            ItemOptions {
-                exclude: vec!["local".into()],
-                on_conflict: None,
-            },
-        );
-        assert_eq!(
-            local.options_for(".agents", &upstream).exclude,
-            vec!["local".to_string()]
-        );
+        cfg.save(&path).unwrap();
+        assert_eq!(LocalConfig::load(&path).unwrap(), cfg);
     }
 }
