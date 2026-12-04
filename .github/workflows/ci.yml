@@ -5,8 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -17,6 +16,8 @@ jobs:
     name: checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -24,12 +25,143 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # rust 1.100 comes from mise.toml, so there is one version pin.
+      # rust 1.100.1 comes from mise.toml, so there is one version pin.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all --check
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --all-targets --locked
+
+  version:
+    name: next version
+    needs: checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository_owner == 'chof64'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.calc.outputs.tag }}
+      version: ${{ steps.calc.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Calculate next version
+        id: calc
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(./scripts/next-version.sh)
+          if [[ -n "$version" ]]; then
+            {
+              echo "version=${version}"
+              echo "tag=v${version}"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build (${{ matrix.os }})
+    needs: version
+    if: needs.version.outputs.tag != ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - os: ubuntu-latest
+            targets: x86_64-unknown-linux-gnu
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-${{ matrix.os }}
+
+      - name: Build and package
+        shell: bash
+        env:
+          AGENTFILES_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          host_target=$(rustc -vV | awk '/^host:/ {print $2}')
+          mkdir -p dist
+
+          for target in ${{ matrix.targets }}; do
+            if [[ "$target" != "$host_target" ]]; then
+              rustup target add "$target"
+            fi
+            cargo build --release --locked --target "$target"
+            if [[ "$target" == "$host_target" ]]; then
+              actual=$("target/${target}/release/agentfiles" --version)
+              test "$actual" = "agentfiles ${AGENTFILES_VERSION}"
+            fi
+            tar -czf "dist/agentfiles-${target}.tar.gz" \
+              -C "target/${target}/release" agentfiles
+            (
+              cd dist
+              shasum -a 256 "agentfiles-${target}.tar.gz" \
+                > "agentfiles-${target}.tar.gz.sha256"
+            )
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu; do
+            test -s "dist/agentfiles-${target}.tar.gz"
+            test -s "dist/agentfiles-${target}.tar.gz.sha256"
+          done
+          gh release create "$TAG" dist/* \
+            --repo "${{ github.repository }}" \
+            --target "$SHA" \
+            --title "$TAG" \
+            --generate-notes
