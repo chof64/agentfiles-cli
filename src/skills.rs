@@ -18,6 +18,7 @@ pub enum SkillStatus {
     Synced,
     LocalOnly,
     RemoteOnly,
+    RemoteDeleted,
     LocalAhead,
     RemoteAhead,
     Diverged,
@@ -30,6 +31,7 @@ impl SkillStatus {
             SkillStatus::Synced => "synced",
             SkillStatus::LocalOnly => "local only",
             SkillStatus::RemoteOnly => "remote only",
+            SkillStatus::RemoteDeleted => "deleted remotely",
             SkillStatus::LocalAhead => "local -> library",
             SkillStatus::RemoteAhead => "library -> local",
             SkillStatus::Diverged => "diverged",
@@ -39,19 +41,17 @@ impl SkillStatus {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct PushOptions {
+pub struct SyncOptions {
     pub skill: Option<String>,
     pub all: bool,
     pub dry_run: bool,
     pub force: bool,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct PullOptions {
-    pub skill: Option<String>,
-    pub all: bool,
-    pub dry_run: bool,
-    pub force: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncDirection {
+    Push,
+    Pull,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +143,7 @@ pub fn status(ctx: &Context) -> Result<()> {
 
     let mut to_push = 0usize;
     let mut to_pull = 0usize;
+    let mut deleted_remotely = 0usize;
     let mut diverged = 0usize;
     let mut differs = 0usize;
 
@@ -151,6 +152,7 @@ pub fn status(ctx: &Context) -> Result<()> {
         match entry.status {
             SkillStatus::LocalOnly | SkillStatus::LocalAhead => to_push += 1,
             SkillStatus::RemoteOnly | SkillStatus::RemoteAhead => to_pull += 1,
+            SkillStatus::RemoteDeleted => deleted_remotely += 1,
             SkillStatus::Diverged => diverged += 1,
             SkillStatus::Differs => differs += 1,
             SkillStatus::Synced => {}
@@ -163,6 +165,9 @@ pub fn status(ctx: &Context) -> Result<()> {
     }
     if to_pull > 0 {
         summary.push(format!("{to_pull} to pull"));
+    }
+    if deleted_remotely > 0 {
+        summary.push(format!("{deleted_remotely} deleted remotely"));
     }
     if diverged > 0 {
         summary.push(format!("{diverged} diverged"));
@@ -212,11 +217,11 @@ pub fn diff(ctx: &Context, skill: Option<String>, stat_only: bool) -> Result<()>
     Ok(())
 }
 
-pub fn push(ctx: &Context, opts: PushOptions) -> Result<()> {
+pub fn push(ctx: &Context, opts: SyncOptions) -> Result<()> {
     push_with_selector(ctx, opts, &DialoguerSelector)
 }
 
-pub fn push_with_selector(ctx: &Context, opts: PushOptions, selector: &dyn Selector) -> Result<()> {
+pub fn push_with_selector(ctx: &Context, opts: SyncOptions, selector: &dyn Selector) -> Result<()> {
     if opts.skill.is_some() && opts.all {
         bail!("cannot combine a skill name with --all");
     }
@@ -227,23 +232,32 @@ pub fn push_with_selector(ctx: &Context, opts: PushOptions, selector: &dyn Selec
     let local_root = Harness::standard_skills_dir(&ctx.home);
     let remote_root = repo.dir.join("skills");
 
-    let selected = select_push_targets(
+    let (selected, seeded) = select_sync_targets(
+        SyncDirection::Push,
         &local.remote,
         &local_root,
         &remote_root,
-        &state,
+        &mut state,
         &opts,
         selector,
     )?;
     if selected.is_empty() {
+        if !opts.dry_run && seeded {
+            state.save(&ctx.state_path())?;
+        }
         return Ok(());
     }
 
-    for entry in &selected {
-        validate_local_skill(&entry.local_dir, &entry.name)?;
+    if opts.skill.is_none() {
+        for entry in &selected {
+            validate_skill_md(&entry.local_dir, &entry.name)?;
+            if entry.local_files.as_ref().is_none_or(BTreeMap::is_empty) {
+                bail!("skill '{}' contains no copyable files", entry.name);
+            }
+        }
     }
 
-    guard_push_conflicts(&selected, opts.force)?;
+    guard_sync_conflicts(SyncDirection::Push, &selected, opts.force)?;
 
     let empty = BTreeMap::new();
     for entry in &selected {
@@ -279,19 +293,14 @@ pub fn push_with_selector(ctx: &Context, opts: PushOptions, selector: &dyn Selec
 
     let local_lock_path = ctx.home.join(".agents").join(SKILL_LOCK_FILE);
     let remote_lock_path = repo.dir.join(SKILL_LOCK_FILE);
+    sync_lock_entries_to_remote(&local_lock_path, &remote_lock_path, &names, &local.remote)?;
 
     for entry in &selected {
         fs_util::copy_dir_clean(&entry.local_dir, &entry.remote_dir)?;
-        sync_lock_entry_to_remote(
-            &local_lock_path,
-            &remote_lock_path,
-            &entry.name,
-            &local.remote,
-        )?;
         let hash = entry
             .local_hash
             .clone()
-            .unwrap_or_else(|| fs_util::hash_dir_clean(&entry.remote_dir).unwrap_or_default());
+            .with_context(|| format!("missing local hash for '{}'", entry.name))?;
         state.skills.insert(entry.name.clone(), hash);
     }
 
@@ -312,11 +321,11 @@ pub fn push_with_selector(ctx: &Context, opts: PushOptions, selector: &dyn Selec
     Ok(())
 }
 
-pub fn pull(ctx: &Context, opts: PullOptions) -> Result<()> {
+pub fn pull(ctx: &Context, opts: SyncOptions) -> Result<()> {
     pull_with_selector(ctx, opts, &DialoguerSelector)
 }
 
-pub fn pull_with_selector(ctx: &Context, opts: PullOptions, selector: &dyn Selector) -> Result<()> {
+pub fn pull_with_selector(ctx: &Context, opts: SyncOptions, selector: &dyn Selector) -> Result<()> {
     if opts.skill.is_some() && opts.all {
         bail!("cannot combine a skill name with --all");
     }
@@ -327,19 +336,23 @@ pub fn pull_with_selector(ctx: &Context, opts: PullOptions, selector: &dyn Selec
     let local_root = Harness::standard_skills_dir(&ctx.home);
     let remote_root = repo.dir.join("skills");
 
-    let selected = select_pull_targets(
+    let (selected, seeded) = select_sync_targets(
+        SyncDirection::Pull,
         &local.remote,
         &local_root,
         &remote_root,
-        &state,
+        &mut state,
         &opts,
         selector,
     )?;
     if selected.is_empty() {
+        if !opts.dry_run && seeded {
+            state.save(&ctx.state_path())?;
+        }
         return Ok(());
     }
 
-    guard_pull_conflicts(&selected, opts.force)?;
+    guard_sync_conflicts(SyncDirection::Pull, &selected, opts.force)?;
 
     let empty = BTreeMap::new();
     for entry in &selected {
@@ -375,18 +388,21 @@ pub fn pull_with_selector(ctx: &Context, opts: PullOptions, selector: &dyn Selec
 
     let local_lock_path = ctx.home.join(".agents").join(SKILL_LOCK_FILE);
     let remote_lock_path = repo.dir.join(SKILL_LOCK_FILE);
+    let updated_lock = prepare_local_lock_merge(&remote_lock_path, &local_lock_path, &names)?;
 
     for entry in &selected {
         fs_util::copy_dir_clean(&entry.remote_dir, &entry.local_dir)?;
-        merge_lock_entry_to_local(&remote_lock_path, &local_lock_path, &entry.name)?;
         let hash = entry
             .remote_hash
             .clone()
-            .unwrap_or_else(|| fs_util::hash_dir_clean(&entry.local_dir).unwrap_or_default());
+            .with_context(|| format!("missing remote hash for '{}'", entry.name))?;
         state.skills.insert(entry.name.clone(), hash);
         println!("pulled {} -> {}", entry.name, entry.local_dir.display());
     }
 
+    if let Some(lock) = updated_lock {
+        save_lock_object(&local_lock_path, &lock)?;
+    }
     state.save(&ctx.state_path())?;
     Ok(())
 }
@@ -489,12 +505,6 @@ pub fn remove_with_selector(
     let local_lock_path = ctx.home.join(".agents").join(SKILL_LOCK_FILE);
     let remote_lock_path = repo.dir.join(SKILL_LOCK_FILE);
 
-    if matches!(scope, RemoveScope::Local | RemoveScope::Both) {
-        fs_util::remove_path_if_exists(&local_dir)?;
-        remove_lock_entry(&local_lock_path, &name, false)?;
-        println!("removed {name} from {}", local_dir.display());
-    }
-
     if matches!(scope, RemoveScope::Remote | RemoveScope::Both) {
         fs_util::remove_path_if_exists(&remote_dir)?;
         remove_lock_entry(&remote_lock_path, &name, true)?;
@@ -507,6 +517,12 @@ pub fn remove_with_selector(
             )?;
         }
         println!("removed {name} from {}", local.remote);
+    }
+
+    if matches!(scope, RemoveScope::Local | RemoveScope::Both) {
+        fs_util::remove_path_if_exists(&local_dir)?;
+        remove_lock_entry(&local_lock_path, &name, false)?;
+        println!("removed {name} from {}", local_dir.display());
     }
 
     if state.skills.remove(&name).is_some() {
@@ -527,46 +543,123 @@ fn print_skill_table(entries: &[SkillEntry]) {
     }
 }
 
-fn select_push_targets(
+fn conflict_reason(direction: SyncDirection, entry: &SkillEntry) -> Option<&'static str> {
+    match direction {
+        SyncDirection::Push => matches!(
+            entry.status,
+            SkillStatus::RemoteAhead
+                | SkillStatus::Diverged
+                | SkillStatus::Differs
+                | SkillStatus::RemoteDeleted
+        )
+        .then(|| entry.status.label()),
+        SyncDirection::Pull => {
+            if entry.local_files.is_none() && fs_util::path_exists_or_symlink(&entry.local_dir) {
+                Some("local path exists without SKILL.md")
+            } else if matches!(
+                entry.status,
+                SkillStatus::LocalAhead | SkillStatus::Diverged | SkillStatus::Differs
+            ) {
+                Some(entry.status.label())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn seed_synced_baselines(state: &mut SyncState, entries: &[SkillEntry]) -> bool {
+    let mut changed = false;
+    for entry in entries {
+        if entry.status == SkillStatus::Synced
+            && let Some(hash) = &entry.local_hash
+            && state.skills.get(&entry.name) != Some(hash)
+        {
+            state.skills.insert(entry.name.clone(), hash.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn select_sync_targets(
+    direction: SyncDirection,
     remote_slug: &str,
     local_root: &Path,
     remote_root: &Path,
-    state: &SyncState,
-    opts: &PushOptions,
+    state: &mut SyncState,
+    opts: &SyncOptions,
     selector: &dyn Selector,
-) -> Result<Vec<SkillEntry>> {
+) -> Result<(Vec<SkillEntry>, bool)> {
     if let Some(name) = &opts.skill {
         fs_util::validate_name(name, "skill")?;
-        let local_dir = local_root.join(name);
-        if !fs_util::path_exists_or_symlink(&local_dir) {
-            bail!("skill '{name}' not found in {}", local_root.display());
-        }
-        validate_local_skill(&local_dir, name)?;
-        let entry = inspect_skill(name, local_root, remote_root, state)?
-            .with_context(|| format!("skill '{name}' not found in {}", local_root.display()))?;
+        let entry = match direction {
+            SyncDirection::Push => {
+                let local_dir = local_root.join(name);
+                if !fs_util::path_exists_or_symlink(&local_dir) {
+                    bail!("skill '{name}' not found in {}", local_root.display());
+                }
+                validate_skill_md(&local_dir, name)?;
+                let entry =
+                    inspect_skill(name, local_root, remote_root, state)?.with_context(|| {
+                        format!("skill '{name}' not found in {}", local_root.display())
+                    })?;
+                if entry.local_files.as_ref().is_none_or(BTreeMap::is_empty) {
+                    bail!("skill '{name}' contains no copyable files");
+                }
+                entry
+            }
+            SyncDirection::Pull => {
+                let remote_dir = remote_root.join(name);
+                if !is_skill_dir(&remote_dir) {
+                    bail!("skill '{name}' not found in {remote_slug}");
+                }
+                inspect_skill(name, local_root, remote_root, state)?
+                    .with_context(|| format!("skill '{name}' not found in {remote_slug}"))?
+            }
+        };
         if entry.status == SkillStatus::Synced {
+            let seeded = if !opts.dry_run {
+                seed_synced_baselines(state, std::slice::from_ref(&entry))
+            } else {
+                false
+            };
             println!("{name}: already synced with {remote_slug}");
-            return Ok(Vec::new());
+            return Ok((Vec::new(), seeded));
         }
-        return Ok(vec![entry]);
+        return Ok((vec![entry], false));
     }
 
     let entries = inspect_all_skills(local_root, remote_root, state)?;
-    let local_changed: Vec<SkillEntry> = entries
+    let seeded = if !opts.dry_run {
+        seed_synced_baselines(state, &entries)
+    } else {
+        false
+    };
+    let changed: Vec<SkillEntry> = entries
         .into_iter()
-        .filter(|e| e.local_files.is_some() && e.status != SkillStatus::Synced)
+        .filter(|e| {
+            let exists_on_source = match direction {
+                SyncDirection::Push => e.local_files.is_some(),
+                SyncDirection::Pull => e.remote_files.is_some(),
+            };
+            exists_on_source && e.status != SkillStatus::Synced
+        })
         .collect();
+
+    let (verb, scope_label, prompt_msg) = match direction {
+        SyncDirection::Push => ("push", "local", "Select skills to push"),
+        SyncDirection::Pull => ("pull", "library", "Select skills to pull"),
+    };
 
     if opts.all {
         let mut selected = Vec::new();
         let mut skipped = Vec::new();
-        for entry in local_changed {
-            let is_conflict = matches!(
-                entry.status,
-                SkillStatus::RemoteAhead | SkillStatus::Diverged
-            );
-            if is_conflict && !opts.force {
-                skipped.push(format!("{} ({})", entry.name, entry.status.label()));
+        for entry in changed {
+            if let Some(reason) = conflict_reason(direction, &entry)
+                && !opts.force
+            {
+                skipped.push(format!("{} ({reason})", entry.name));
             } else {
                 selected.push(entry);
             }
@@ -578,158 +671,61 @@ fn select_push_targets(
             );
         }
         if selected.is_empty() {
-            println!("nothing to push (all local skills synced with {remote_slug})");
-        }
-        return Ok(selected);
-    }
-
-    if local_changed.is_empty() {
-        println!("nothing to push (all local skills synced with {remote_slug})");
-        return Ok(Vec::new());
-    }
-
-    let labels: Vec<String> = local_changed
-        .iter()
-        .map(|e| format!("{}  [{}]", e.name, e.status.label()))
-        .collect();
-    let indices = selector.multi_select("Select skills to push", &labels)?;
-    if indices.is_empty() {
-        println!("cancelled");
-        return Ok(Vec::new());
-    }
-
-    let wanted: BTreeSet<usize> = indices.into_iter().collect();
-    Ok(local_changed
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| wanted.contains(i))
-        .map(|(_, e)| e)
-        .collect())
-}
-
-fn select_pull_targets(
-    remote_slug: &str,
-    local_root: &Path,
-    remote_root: &Path,
-    state: &SyncState,
-    opts: &PullOptions,
-    selector: &dyn Selector,
-) -> Result<Vec<SkillEntry>> {
-    if let Some(name) = &opts.skill {
-        fs_util::validate_name(name, "skill")?;
-        let remote_dir = remote_root.join(name);
-        if !is_skill_dir(&remote_dir) {
-            bail!("skill '{name}' not found in {remote_slug}");
-        }
-        let entry = inspect_skill(name, local_root, remote_root, state)?
-            .with_context(|| format!("skill '{name}' not found in {remote_slug}"))?;
-        if entry.status == SkillStatus::Synced {
-            println!("{name}: already synced with {remote_slug}");
-            return Ok(Vec::new());
-        }
-        return Ok(vec![entry]);
-    }
-
-    let entries = inspect_all_skills(local_root, remote_root, state)?;
-    let remote_changed: Vec<SkillEntry> = entries
-        .into_iter()
-        .filter(|e| e.remote_files.is_some() && e.status != SkillStatus::Synced)
-        .collect();
-
-    if opts.all {
-        let mut selected = Vec::new();
-        let mut skipped = Vec::new();
-        for entry in remote_changed {
-            let is_conflict = matches!(
-                entry.status,
-                SkillStatus::LocalAhead | SkillStatus::Diverged
-            );
-            if is_conflict && !opts.force {
-                skipped.push(format!("{} ({})", entry.name, entry.status.label()));
+            if skipped.is_empty() {
+                println!("nothing to {verb} (all {scope_label} skills synced with {remote_slug})");
             } else {
-                selected.push(entry);
+                println!("nothing to {verb} (all changed skills were skipped due to conflicts)");
             }
         }
-        if !skipped.is_empty() {
-            eprintln!(
-                "warning: skipped conflicted skill(s): {} (inspect with `agentfiles skills diff` or pass --force)",
-                skipped.join(", ")
-            );
-        }
-        if selected.is_empty() {
-            println!("nothing to pull (all library skills synced with {remote_slug})");
-        }
-        return Ok(selected);
+        return Ok((selected, seeded));
     }
 
-    if remote_changed.is_empty() {
-        println!("nothing to pull (all library skills synced with {remote_slug})");
-        return Ok(Vec::new());
+    if changed.is_empty() {
+        println!("nothing to {verb} (all {scope_label} skills synced with {remote_slug})");
+        return Ok((Vec::new(), seeded));
     }
 
-    let labels: Vec<String> = remote_changed
+    let labels: Vec<String> = changed
         .iter()
         .map(|e| format!("{}  [{}]", e.name, e.status.label()))
         .collect();
-    let indices = selector.multi_select("Select skills to pull", &labels)?;
+    let indices = selector.multi_select(prompt_msg, &labels)?;
     if indices.is_empty() {
         println!("cancelled");
-        return Ok(Vec::new());
+        return Ok((Vec::new(), seeded));
     }
 
     let wanted: BTreeSet<usize> = indices.into_iter().collect();
-    Ok(remote_changed
+    let selected = changed
         .into_iter()
         .enumerate()
         .filter(|(i, _)| wanted.contains(i))
         .map(|(_, e)| e)
-        .collect())
+        .collect();
+    Ok((selected, seeded))
 }
 
-fn guard_push_conflicts(selected: &[SkillEntry], force: bool) -> Result<()> {
-    let mut blocked = Vec::new();
-    for entry in selected {
-        if matches!(
-            entry.status,
-            SkillStatus::RemoteAhead | SkillStatus::Diverged
-        ) && !force
-        {
-            blocked.push(format!("{} ({})", entry.name, entry.status.label()));
-        } else if entry.status == SkillStatus::Differs {
-            eprintln!(
-                "warning: '{}' differs from library with no local baseline — remote copy will be overwritten",
-                entry.name
-            );
-        }
+fn guard_sync_conflicts(
+    direction: SyncDirection,
+    selected: &[SkillEntry],
+    force: bool,
+) -> Result<()> {
+    if force {
+        return Ok(());
     }
+    let blocked: Vec<String> = selected
+        .iter()
+        .filter_map(|entry| {
+            conflict_reason(direction, entry).map(|reason| format!("{} ({reason})", entry.name))
+        })
+        .collect();
     if !blocked.is_empty() {
+        let (verb, target) = match direction {
+            SyncDirection::Push => ("push over remote changes", "remote"),
+            SyncDirection::Pull => ("pull over local changes", "local"),
+        };
         bail!(
-            "refusing to push over remote changes for {}; inspect with `agentfiles skills diff <name>` or re-run with --force to overwrite remote",
-            blocked.join(", ")
-        );
-    }
-    Ok(())
-}
-
-fn guard_pull_conflicts(selected: &[SkillEntry], force: bool) -> Result<()> {
-    let mut blocked = Vec::new();
-    for entry in selected {
-        if matches!(
-            entry.status,
-            SkillStatus::LocalAhead | SkillStatus::Diverged
-        ) && !force
-        {
-            blocked.push(format!("{} ({})", entry.name, entry.status.label()));
-        } else if entry.status == SkillStatus::Differs {
-            eprintln!(
-                "warning: '{}' differs from local with no baseline — local edits will be overwritten",
-                entry.name
-            );
-        }
-    }
-    if !blocked.is_empty() {
-        bail!(
-            "refusing to pull over local changes for {}; inspect with `agentfiles skills diff <name>` or re-run with --force to overwrite local",
+            "refusing to {verb} for {}; inspect with `agentfiles skills diff <name>` or re-run with --force to overwrite {target}",
             blocked.join(", ")
         );
     }
@@ -872,7 +868,10 @@ fn classify_status(
             Some(_) => Some(SkillStatus::Diverged),
             None => Some(SkillStatus::Differs),
         },
-        (Some(_), None) => Some(SkillStatus::LocalOnly),
+        (Some(_), None) => match baseline_hash {
+            Some(_) => Some(SkillStatus::RemoteDeleted),
+            None => Some(SkillStatus::LocalOnly),
+        },
         (None, Some(_)) => Some(SkillStatus::RemoteOnly),
         (None, None) => None,
     }
@@ -919,7 +918,7 @@ fn scan_removable_dirs(root: &Path) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
-fn validate_local_skill(local_dir: &Path, name: &str) -> Result<()> {
+fn validate_skill_md(local_dir: &Path, name: &str) -> Result<()> {
     fs_util::validate_name(name, "skill")?;
     if !local_dir.is_dir() {
         bail!("{} is not a directory", local_dir.display());
@@ -941,10 +940,6 @@ fn validate_local_skill(local_dir: &Path, name: &str) -> Result<()> {
         .with_context(|| format!("reading {}", skill_md.display()))?;
     if content.trim().is_empty() {
         bail!("skill '{name}' has an empty SKILL.md");
-    }
-    let files = fs_util::collect_clean_files(local_dir)?;
-    if files.is_empty() {
-        bail!("skill '{name}' contains no copyable files");
     }
     Ok(())
 }
@@ -1016,7 +1011,7 @@ fn print_skill_diff(entry: &SkillEntry, single_skill: bool, stat_only: bool) {
         && (single_skill
             || !matches!(
                 entry.status,
-                SkillStatus::LocalOnly | SkillStatus::RemoteOnly
+                SkillStatus::LocalOnly | SkillStatus::RemoteOnly | SkillStatus::RemoteDeleted
             ));
     if !show_patches {
         return;
@@ -1119,17 +1114,14 @@ fn sanitize_lock_entry(entry: &Value, remote_slug: &str) -> Option<Value> {
     Some(Value::Object(cleaned))
 }
 
-fn sync_lock_entry_to_remote(
+fn sync_lock_entries_to_remote(
     local_lock_path: &Path,
     remote_lock_path: &Path,
-    name: &str,
+    names: &[String],
     remote_slug: &str,
 ) -> Result<()> {
     let local_root = load_lock_object(local_lock_path)?;
-    let local_entry = local_root
-        .get("skills")
-        .and_then(|v| v.as_object())
-        .and_then(|skills| skills.get(name));
+    let local_skills = local_root.get("skills").and_then(|v| v.as_object());
 
     let remote_root = load_lock_object(remote_lock_path)?;
     let mut remote_skills = remote_root
@@ -1138,12 +1130,15 @@ fn sync_lock_entry_to_remote(
         .cloned()
         .unwrap_or_default();
 
-    match local_entry.and_then(|entry| sanitize_lock_entry(entry, remote_slug)) {
-        Some(cleaned) => {
-            remote_skills.insert(name.to_string(), cleaned);
-        }
-        None => {
-            remote_skills.remove(name);
+    for name in names {
+        let local_entry = local_skills.and_then(|skills| skills.get(name));
+        match local_entry.and_then(|entry| sanitize_lock_entry(entry, remote_slug)) {
+            Some(cleaned) => {
+                remote_skills.insert(name.clone(), cleaned);
+            }
+            None => {
+                remote_skills.remove(name);
+            }
         }
     }
 
@@ -1164,20 +1159,28 @@ fn sync_lock_entry_to_remote(
     save_lock_object(remote_lock_path, &out)
 }
 
-fn merge_lock_entry_to_local(
+fn prepare_local_lock_merge(
     remote_lock_path: &Path,
     local_lock_path: &Path,
-    name: &str,
-) -> Result<()> {
+    names: &[String],
+) -> Result<Option<Map<String, Value>>> {
     let remote_root = load_lock_object(remote_lock_path)?;
-    let Some(remote_entry) = remote_root
-        .get("skills")
-        .and_then(|v| v.as_object())
-        .and_then(|skills| skills.get(name))
-        .and_then(|v| v.as_object())
-    else {
-        return Ok(());
+    let Some(remote_skills) = remote_root.get("skills").and_then(|v| v.as_object()) else {
+        return Ok(None);
     };
+
+    let matching: Vec<(&str, &Map<String, Value>)> = names
+        .iter()
+        .filter_map(|name| {
+            remote_skills
+                .get(name)
+                .and_then(|v| v.as_object())
+                .map(|obj| (name.as_str(), obj))
+        })
+        .collect();
+    if matching.is_empty() {
+        return Ok(None);
+    }
 
     let mut local_root = load_lock_object(local_lock_path)?;
     let version = local_root
@@ -1197,18 +1200,20 @@ fn merge_lock_entry_to_local(
         )
     })?;
 
-    let mut merged = remote_entry.clone();
-    if let Some(installed_at) = skills_map
-        .get(name)
-        .and_then(|v| v.as_object())
-        .and_then(|existing| existing.get("installedAt"))
-        && !merged.contains_key("installedAt")
-    {
-        merged.insert("installedAt".into(), installed_at.clone());
+    for (name, remote_entry) in matching {
+        let mut merged = remote_entry.clone();
+        if let Some(installed_at) = skills_map
+            .get(name)
+            .and_then(|v| v.as_object())
+            .and_then(|existing| existing.get("installedAt"))
+            && !merged.contains_key("installedAt")
+        {
+            merged.insert("installedAt".into(), installed_at.clone());
+        }
+        skills_map.insert(name.to_string(), Value::Object(merged));
     }
 
-    skills_map.insert(name.to_string(), Value::Object(merged));
-    save_lock_object(local_lock_path, &local_root)
+    Ok(Some(local_root))
 }
 
 fn remove_lock_entry(lock_path: &Path, name: &str, remove_file_if_empty: bool) -> Result<bool> {
@@ -1240,6 +1245,10 @@ mod tests {
         assert_eq!(
             classify_status(Some("a"), None, None),
             Some(SkillStatus::LocalOnly)
+        );
+        assert_eq!(
+            classify_status(Some("a"), None, Some("base")),
+            Some(SkillStatus::RemoteDeleted)
         );
         assert_eq!(
             classify_status(None, Some("a"), None),

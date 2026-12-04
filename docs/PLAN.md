@@ -30,7 +30,7 @@ A Rust CLI that manages **MCPs**, **skills**, and **instructions** across AI cod
    - `gemini`: `~/.gemini/settings.json` (`mcpServers.<name>`, `httpUrl`, preserving unrelated keys)
 
 5. **Canonical skills sync (`~/.agents/skills/` + portable `.skill-lock.json`).**
-   `agentfiles skills` treats `~/.agents/skills/<name>/` as the canonical local skill tree and syncs it two-way with `<remote>/skills/<name>/`, using `~/.config/agentfiles/state.json` for 3-way direction detection (`synced`, `local -> library`, `library -> local`, `diverged`, `differs`, `local only`, `remote only`), conflict guards (`--force` to overwrite), unified diffs, and interactive selection. Portable `.skill-lock.json` entries (with machine-local fields stripped) sync per skill alongside `skills/`.
+   `agentfiles skills` treats `~/.agents/skills/<name>/` as the canonical local skill tree and syncs it two-way with `<remote>/skills/<name>/`, using `~/.config/agentfiles/state.json` for 3-way direction detection (`synced`, `local -> library`, `library -> local`, `diverged`, `differs`, `local only`, `remote only`, `deleted remotely`), conflict guards (`--force` to overwrite), unified diffs, and interactive selection. Portable `.skill-lock.json` entries (with machine-local fields stripped) sync per skill alongside `skills/`.
 
 6. **Explicit confirmations for destructive/shared removals.**
    - `skills remove [name] [--local|--remote|--both]` confirms before removing locally, remotely, or both (and prompts for scope when present in both).
@@ -70,7 +70,9 @@ Local configuration:
 | `codex` | `~/.codex/config.toml` | `~/.agents/skills/` (standard) | `~/.codex/AGENTS.md` |
 | `gemini` | `~/.gemini/settings.json` | `~/.agents/skills/` (standard) | `~/.gemini/GEMINI.md` |
 | `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` (standard) | `~/.config/opencode/AGENTS.md` |
-| `claude` | `~/.claude.json` | `~/.claude/skills/` | `~/.claude/CLAUDE.md` |
+| `claude` | `~/.claude.json` | — | `~/.claude/CLAUDE.md` |
+
+`agentfiles skills` syncs `~/.agents/skills/` only (per-harness skill directories like `~/.claude/skills/` are not managed).
 
 ---
 

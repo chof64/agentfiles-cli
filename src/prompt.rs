@@ -51,11 +51,12 @@ impl Selector for DialoguerSelector {
         if !std::io::stdin().is_terminal() {
             bail!("{prompt}\nnon-interactive stdin; pass explicit arguments instead");
         }
-        dialoguer::MultiSelect::new()
+        Ok(dialoguer::MultiSelect::new()
             .with_prompt(prompt)
             .items(items)
-            .interact()
-            .with_context(|| format!("running multi-select prompt: {prompt}"))
+            .interact_opt()
+            .with_context(|| format!("running multi-select prompt: {prompt}"))?
+            .unwrap_or_default())
     }
 
     fn select(&self, prompt: &str, items: &[String]) -> Result<Option<usize>> {

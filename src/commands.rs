@@ -117,11 +117,15 @@ pub fn setup_bind(
         )?;
     }
 
+    let previous = LocalConfig::load(&ctx.config_path()).ok();
     let cfg = LocalConfig {
         remote: remote.to_string(),
         branch: branch.to_string(),
     };
     ctx.save(&cfg)?;
+    if previous.as_ref().is_some_and(|prev| prev != &cfg) {
+        fs_util::remove_path_if_exists(&ctx.state_path())?;
+    }
     println!("configured {remote} (branch: {branch})");
     Ok(())
 }

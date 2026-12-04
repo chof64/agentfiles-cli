@@ -3,7 +3,7 @@ use agentfiles_cli::harness::{Harness, McpTarget, Target};
 use agentfiles_cli::instructions;
 use agentfiles_cli::mcp::{self, McpAddSpec};
 use agentfiles_cli::prompt::ConfirmPolicy;
-use agentfiles_cli::skills::{self, PullOptions, PushOptions, RemoveOptions, RemoveScope};
+use agentfiles_cli::skills::{self, RemoveOptions, RemoveScope, SyncOptions};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
@@ -283,7 +283,7 @@ fn run() -> Result<()> {
                 let ctx = Context::discover(confirm_policy(yes))?;
                 skills::push(
                     &ctx,
-                    PushOptions {
+                    SyncOptions {
                         skill,
                         all,
                         dry_run,
@@ -301,7 +301,7 @@ fn run() -> Result<()> {
                 let ctx = Context::discover(confirm_policy(yes))?;
                 skills::pull(
                     &ctx,
-                    PullOptions {
+                    SyncOptions {
                         skill,
                         all,
                         dry_run,

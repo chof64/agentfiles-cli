@@ -21,13 +21,6 @@ impl Harness {
         Harness::Opencode,
     ];
 
-    pub const STANDARD_SKILLS: [Harness; 4] = [
-        Harness::Antigravity,
-        Harness::Codex,
-        Harness::Gemini,
-        Harness::Opencode,
-    ];
-
     pub fn as_str(self) -> &'static str {
         match self {
             Harness::Antigravity => "antigravity",
@@ -38,22 +31,8 @@ impl Harness {
         }
     }
 
-    pub fn uses_standard_skills(self) -> bool {
-        !matches!(self, Harness::Claude)
-    }
-
     pub fn standard_skills_dir(home: &Path) -> PathBuf {
         home.join(".agents/skills")
-    }
-
-    pub fn custom_skills_dir(self, home: &Path) -> PathBuf {
-        match self {
-            Harness::Antigravity => home.join(".gemini/config/skills"),
-            Harness::Claude => home.join(".claude/skills"),
-            Harness::Codex => home.join(".codex/skills"),
-            Harness::Gemini => home.join(".gemini/skills"),
-            Harness::Opencode => home.join(".config/opencode/skills"),
-        }
     }
 
     pub fn standard_instructions_path(home: &Path) -> PathBuf {

@@ -239,13 +239,6 @@ pub fn collect_clean_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     Ok(out)
 }
 
-pub fn dirs_equal_clean(a: &Path, b: &Path) -> Result<bool> {
-    if !a.is_dir() || !b.is_dir() {
-        return Ok(false);
-    }
-    Ok(collect_clean_files(a)? == collect_clean_files(b)?)
-}
-
 /// Computes a deterministic SHA-256 hex digest over sorted relative paths and file bytes.
 pub fn hash_clean_files(files: &BTreeMap<String, Vec<u8>>) -> String {
     let mut hasher = Sha256::new();
@@ -260,11 +253,6 @@ pub fn hash_clean_files(files: &BTreeMap<String, Vec<u8>>) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-pub fn hash_dir_clean(root: &Path) -> Result<String> {
-    let files = collect_clean_files(root)?;
-    Ok(hash_clean_files(&files))
 }
 
 #[cfg(test)]
@@ -338,7 +326,10 @@ mod tests {
         assert!(dst.join("scripts/uv.lock").is_file());
         assert!(!dst.join(".DS_Store").exists());
         assert!(!dst.join(".git").exists());
-        assert!(dirs_equal_clean(&src, &dst).unwrap());
+        assert_eq!(
+            collect_clean_files(&src).unwrap(),
+            collect_clean_files(&dst).unwrap()
+        );
     }
 
     #[test]
@@ -354,13 +345,13 @@ mod tests {
         fs::write(a.join(".git/HEAD"), "ref").unwrap();
         fs::write(b.join("SKILL.md"), "hello").unwrap();
 
-        let ha = hash_dir_clean(&a).unwrap();
-        let hb = hash_dir_clean(&b).unwrap();
+        let ha = hash_clean_files(&collect_clean_files(&a).unwrap());
+        let hb = hash_clean_files(&collect_clean_files(&b).unwrap());
         assert_eq!(ha, hb);
         assert_eq!(ha.len(), 64);
 
         fs::write(b.join("SKILL.md"), "changed").unwrap();
-        assert_ne!(ha, hash_dir_clean(&b).unwrap());
+        assert_ne!(ha, hash_clean_files(&collect_clean_files(&b).unwrap()));
 
         let m1 = BTreeMap::from([("a.txt".into(), b"hi".to_vec())]);
         let m2 = BTreeMap::from([("b.txt".into(), b"hi".to_vec())]);

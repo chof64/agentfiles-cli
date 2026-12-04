@@ -3,7 +3,7 @@ use agentfiles_cli::config::SyncState;
 use agentfiles_cli::harness::Harness;
 use agentfiles_cli::prompt::{ConfirmPolicy, Selector};
 use agentfiles_cli::repo::{self, EphemeralRepo};
-use agentfiles_cli::skills::{self, PullOptions, PushOptions, RemoveOptions, RemoveScope};
+use agentfiles_cli::skills::{self, RemoveOptions, RemoveScope, SyncOptions};
 use anyhow::Result;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -148,13 +148,13 @@ fn end_to_end_three_way_sync_validation_list_status_and_diff() {
     let ctx1 = env.ctx1(ConfirmPolicy::AlwaysYes);
     let ctx2 = env.ctx2(ConfirmPolicy::AlwaysYes);
 
-    // Invalid local skill (missing or empty SKILL.md) must be rejected by push.
+    // Invalid local skill (missing, empty, or symlink SKILL.md) must be rejected by push.
     let broken = TestEnv::local_skill_dir(&env.home, "broken-skill");
     std::fs::create_dir_all(&broken).unwrap();
     assert!(
         skills::push(
             &ctx1,
-            PushOptions {
+            SyncOptions {
                 skill: Some("broken-skill".into()),
                 ..Default::default()
             },
@@ -165,13 +165,31 @@ fn end_to_end_three_way_sync_validation_list_status_and_diff() {
     assert!(
         skills::push(
             &ctx1,
-            PushOptions {
+            SyncOptions {
                 skill: Some("broken-skill".into()),
                 ..Default::default()
             },
         )
         .is_err()
     );
+    #[cfg(unix)]
+    {
+        let target = env.home.join("real-skill.md");
+        std::fs::write(&target, "---\nname: broken-skill\n---\nbody\n").unwrap();
+        std::fs::remove_file(broken.join("SKILL.md")).unwrap();
+        std::os::unix::fs::symlink(&target, broken.join("SKILL.md")).unwrap();
+        assert!(
+            skills::push(
+                &ctx1,
+                SyncOptions {
+                    skill: Some("broken-skill".into()),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+        std::fs::remove_file(&target).unwrap();
+    }
     std::fs::remove_dir_all(&broken).unwrap();
 
     // Valid local skill with denied files that must not be synced.
@@ -203,7 +221,7 @@ fn end_to_end_three_way_sync_validation_list_status_and_diff() {
     // Push from machine 1.
     skills::push(
         &ctx1,
-        PushOptions {
+        SyncOptions {
             skill: Some("my-skill".into()),
             ..Default::default()
         },
@@ -258,7 +276,7 @@ fn end_to_end_three_way_sync_validation_list_status_and_diff() {
     // Push the local edit so remote has v1-edited.
     skills::push(
         &ctx1,
-        PushOptions {
+        SyncOptions {
             skill: Some("my-skill".into()),
             ..Default::default()
         },
@@ -271,7 +289,7 @@ fn end_to_end_three_way_sync_validation_list_status_and_diff() {
 
     skills::pull(
         &ctx2,
-        PullOptions {
+        SyncOptions {
             skill: Some("my-skill".into()),
             ..Default::default()
         },
@@ -296,7 +314,7 @@ fn end_to_end_three_way_sync_validation_list_status_and_diff() {
     .unwrap();
     skills::push(
         &ctx2,
-        PushOptions {
+        SyncOptions {
             skill: Some("my-skill".into()),
             ..Default::default()
         },
@@ -341,7 +359,7 @@ fn conflict_guards_force_and_dry_run_work() {
     let dir1 = TestEnv::write_skill(&env.home, "guarded", "base\n");
     skills::push(
         &ctx1,
-        PushOptions {
+        SyncOptions {
             skill: Some("guarded".into()),
             ..Default::default()
         },
@@ -349,7 +367,7 @@ fn conflict_guards_force_and_dry_run_work() {
     .unwrap();
     skills::pull(
         &ctx2,
-        PullOptions {
+        SyncOptions {
             skill: Some("guarded".into()),
             ..Default::default()
         },
@@ -361,7 +379,7 @@ fn conflict_guards_force_and_dry_run_work() {
     std::fs::write(dir2.join("SKILL.md"), "remote-v2\n").unwrap();
     skills::push(
         &ctx2,
-        PushOptions {
+        SyncOptions {
             skill: Some("guarded".into()),
             ..Default::default()
         },
@@ -372,7 +390,7 @@ fn conflict_guards_force_and_dry_run_work() {
     let base_hash = TestEnv::read_state(&env.home).skills["guarded"].clone();
     skills::pull(
         &ctx1,
-        PullOptions {
+        SyncOptions {
             skill: Some("guarded".into()),
             dry_run: true,
             ..Default::default()
@@ -388,7 +406,7 @@ fn conflict_guards_force_and_dry_run_work() {
     // Pushing from machine 1 while RemoteAhead must fail without --force.
     let err = skills::push(
         &ctx1,
-        PushOptions {
+        SyncOptions {
             skill: Some("guarded".into()),
             ..Default::default()
         },
@@ -406,7 +424,7 @@ fn conflict_guards_force_and_dry_run_work() {
     // Dry-run push on Diverged (with force) changes nothing remotely.
     skills::push(
         &ctx1,
-        PushOptions {
+        SyncOptions {
             skill: Some("guarded".into()),
             dry_run: true,
             force: true,
@@ -423,7 +441,7 @@ fn conflict_guards_force_and_dry_run_work() {
     assert!(
         skills::push(
             &ctx1,
-            PushOptions {
+            SyncOptions {
                 skill: Some("guarded".into()),
                 ..Default::default()
             },
@@ -433,7 +451,7 @@ fn conflict_guards_force_and_dry_run_work() {
     assert!(
         skills::pull(
             &ctx1,
-            PullOptions {
+            SyncOptions {
                 skill: Some("guarded".into()),
                 ..Default::default()
             },
@@ -444,7 +462,7 @@ fn conflict_guards_force_and_dry_run_work() {
     // `push --force` succeeds and wins remote.
     skills::push(
         &ctx1,
-        PushOptions {
+        SyncOptions {
             skill: Some("guarded".into()),
             force: true,
             ..Default::default()
@@ -460,7 +478,7 @@ fn conflict_guards_force_and_dry_run_work() {
     std::fs::write(dir2.join("SKILL.md"), "m2-local-ahead\n").unwrap();
     let err_pull = skills::pull(
         &ctx2,
-        PullOptions {
+        SyncOptions {
             skill: Some("guarded".into()),
             ..Default::default()
         },
@@ -470,7 +488,7 @@ fn conflict_guards_force_and_dry_run_work() {
 
     skills::pull(
         &ctx2,
-        PullOptions {
+        SyncOptions {
             skill: Some("guarded".into()),
             force: true,
             ..Default::default()
@@ -500,7 +518,7 @@ fn interactive_multiselect_all_flag_and_non_tty_errors() {
 
     // Interactive multi-select picking only index 0 ("alpha").
     let selector = MockSelector::new(vec![vec![0]], vec![]);
-    skills::push_with_selector(&ctx1, PushOptions::default(), &selector).unwrap();
+    skills::push_with_selector(&ctx1, SyncOptions::default(), &selector).unwrap();
     assert_eq!(selector.seen_items.borrow()[0].len(), 2);
     assert!(env.remote_has_skill("alpha"));
     assert!(!env.remote_has_skill("beta"));
@@ -512,7 +530,7 @@ fn interactive_multiselect_all_flag_and_non_tty_errors() {
 
     // Machine 2 uses interactive multi-select to pull only index 1 ("beta").
     let pull_sel = MockSelector::new(vec![vec![1]], vec![]);
-    skills::pull_with_selector(&ctx2, PullOptions::default(), &pull_sel).unwrap();
+    skills::pull_with_selector(&ctx2, SyncOptions::default(), &pull_sel).unwrap();
     assert!(!TestEnv::local_skill_dir(&env.home2, "alpha").exists());
     assert!(TestEnv::local_skill_dir(&env.home2, "beta").exists());
 
@@ -525,7 +543,7 @@ fn interactive_multiselect_all_flag_and_non_tty_errors() {
 }
 
 #[test]
-fn differs_without_baseline_and_all_skips_conflicts() {
+fn differs_without_baseline_all_skips_conflicts_and_seeds_synced_baselines() {
     let env = TestEnv::new();
     let ctx1 = env.ctx1(ConfirmPolicy::AlwaysYes);
     let ctx2 = env.ctx2(ConfirmPolicy::AlwaysYes);
@@ -534,7 +552,7 @@ fn differs_without_baseline_and_all_skips_conflicts() {
     TestEnv::write_skill(&env.home, "shared", "v1\n");
     skills::push(
         &ctx1,
-        PushOptions {
+        SyncOptions {
             skill: Some("shared".into()),
             ..Default::default()
         },
@@ -542,7 +560,7 @@ fn differs_without_baseline_and_all_skips_conflicts() {
     .unwrap();
     skills::pull(
         &ctx2,
-        PullOptions {
+        SyncOptions {
             skill: Some("shared".into()),
             ..Default::default()
         },
@@ -557,35 +575,87 @@ fn differs_without_baseline_and_all_skips_conflicts() {
     .unwrap();
     skills::push(
         &ctx2,
-        PushOptions {
+        SyncOptions {
             skill: Some("shared".into()),
             ..Default::default()
         },
     )
     .unwrap();
 
-    // Machine 1 also creates "unbaselined" locally and remotely independently (no state.json entry).
+    // "unbaselined" exists on both with different content and no state.json entry -> Differs.
     TestEnv::write_skill(&env.home2, "unbaselined", "from-m2\n");
     skills::push(
         &ctx2,
-        PushOptions {
+        SyncOptions {
             skill: Some("unbaselined".into()),
             ..Default::default()
         },
     )
     .unwrap();
     TestEnv::write_skill(&env.home, "unbaselined", "from-m1\n");
+    TestEnv::write_skill(&env.home, "local-only-skill", "local-only\n");
 
     let status_out = env.run_bin(&env.home, &["skills", "status"]);
     let stdout = String::from_utf8_lossy(&status_out.stdout);
     assert!(stdout.contains("differs"), "{stdout}");
     assert!(stdout.contains("library -> local"), "{stdout}");
 
-    // `push --all` pushes "unbaselined" (Differs) while skipping "shared" (RemoteAhead).
+    // `push --all` pushes "local-only-skill" while skipping BOTH "unbaselined" (Differs) and "shared" (RemoteAhead).
     skills::push(
         &ctx1,
-        PushOptions {
+        SyncOptions {
             all: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        env.read_remote_file("skills/local-only-skill/SKILL.md")
+            .unwrap(),
+        "local-only\n"
+    );
+    assert_eq!(
+        env.read_remote_file("skills/unbaselined/SKILL.md").unwrap(),
+        "from-m2\n"
+    );
+    assert_eq!(
+        env.read_remote_file("skills/shared/SKILL.md").unwrap(),
+        "v2\n"
+    );
+
+    // Running `push --all` when every changed skill is conflicted must not print "all local skills synced".
+    let push_all_skipped = env.run_bin(&env.home, &["skills", "push", "--all", "--yes"]);
+    assert!(push_all_skipped.status.success(), "{push_all_skipped:?}");
+    let push_stdout = String::from_utf8_lossy(&push_all_skipped.stdout);
+    assert!(
+        !push_stdout.contains("all local skills synced"),
+        "{push_stdout}"
+    );
+    assert!(
+        push_stdout.contains("all changed skills were skipped due to conflicts"),
+        "{push_stdout}"
+    );
+
+    // Single-skill `push unbaselined` fails without `--force`, and succeeds with `--force`.
+    assert!(
+        skills::push(
+            &ctx1,
+            SyncOptions {
+                skill: Some("unbaselined".into()),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+    assert_eq!(
+        env.read_remote_file("skills/unbaselined/SKILL.md").unwrap(),
+        "from-m2\n"
+    );
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("unbaselined".into()),
+            force: true,
             ..Default::default()
         },
     )
@@ -594,9 +664,193 @@ fn differs_without_baseline_and_all_skips_conflicts() {
         env.read_remote_file("skills/unbaselined/SKILL.md").unwrap(),
         "from-m1\n"
     );
+
+    // Verify `pull --all` skips LocalAhead, Diverged, and Differs while pulling RemoteOnly.
+    TestEnv::write_skill(&env.home, "la-skill", "base\n");
+    TestEnv::write_skill(&env.home, "div-skill", "base\n");
+    TestEnv::write_skill(&env.home, "remote-only-skill", "ro\n");
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("la-skill".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("div-skill".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("remote-only-skill".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    skills::pull(
+        &ctx2,
+        SyncOptions {
+            skill: Some("la-skill".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    skills::pull(
+        &ctx2,
+        SyncOptions {
+            skill: Some("div-skill".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Update div-skill remotely from m1, and edit both la-skill & div-skill locally on m2.
+    std::fs::write(
+        TestEnv::local_skill_dir(&env.home, "div-skill").join("SKILL.md"),
+        "div-remote\n",
+    )
+    .unwrap();
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("div-skill".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(
+        TestEnv::local_skill_dir(&env.home2, "la-skill").join("SKILL.md"),
+        "la-local\n",
+    )
+    .unwrap();
+    std::fs::write(
+        TestEnv::local_skill_dir(&env.home2, "div-skill").join("SKILL.md"),
+        "div-local\n",
+    )
+    .unwrap();
+    // On machine 2, `unbaselined` now differs with remote ("from-m1\n" vs "from-m2\n"); clear its baseline too.
+    let mut state2 = TestEnv::read_state(&env.home2);
+    state2.skills.remove("unbaselined");
+    state2.save(&ctx2.state_path()).unwrap();
+
+    skills::pull(
+        &ctx2,
+        SyncOptions {
+            all: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert_eq!(
-        env.read_remote_file("skills/shared/SKILL.md").unwrap(),
-        "v2\n"
+        std::fs::read_to_string(
+            TestEnv::local_skill_dir(&env.home2, "remote-only-skill").join("SKILL.md")
+        )
+        .unwrap(),
+        "ro\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(TestEnv::local_skill_dir(&env.home2, "la-skill").join("SKILL.md"))
+            .unwrap(),
+        "la-local\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(TestEnv::local_skill_dir(&env.home2, "div-skill").join("SKILL.md"))
+            .unwrap(),
+        "div-local\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            TestEnv::local_skill_dir(&env.home2, "unbaselined").join("SKILL.md")
+        )
+        .unwrap(),
+        "from-m2\n"
+    );
+
+    // Running `pull --all` when all changed remote skills are conflicted must not print "all library skills synced".
+    let pull_all_skipped = env.run_bin(&env.home2, &["skills", "pull", "--all", "--yes"]);
+    assert!(pull_all_skipped.status.success(), "{pull_all_skipped:?}");
+    let pull_stdout = String::from_utf8_lossy(&pull_all_skipped.stdout);
+    assert!(
+        !pull_stdout.contains("all library skills synced"),
+        "{pull_stdout}"
+    );
+    assert!(
+        pull_stdout.contains("all changed skills were skipped due to conflicts"),
+        "{pull_stdout}"
+    );
+
+    // Baseline seeding: an identical skill on both sides without state.json is not seeded on dry-run,
+    // is seeded on non-dry-run push/pull, and turns subsequent remote edits into `library -> local`.
+    TestEnv::write_skill(&env.home, "identical", "same\n");
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("identical".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    TestEnv::write_skill(&env.home2, "identical", "same\n");
+    assert!(
+        !TestEnv::read_state(&env.home2)
+            .skills
+            .contains_key("identical")
+    );
+
+    skills::pull(
+        &ctx2,
+        SyncOptions {
+            skill: Some("identical".into()),
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !TestEnv::read_state(&env.home2)
+            .skills
+            .contains_key("identical")
+    );
+
+    skills::push(
+        &ctx2,
+        SyncOptions {
+            skill: Some("identical".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        TestEnv::read_state(&env.home2)
+            .skills
+            .contains_key("identical")
+    );
+
+    std::fs::write(
+        TestEnv::local_skill_dir(&env.home, "identical").join("SKILL.md"),
+        "updated-from-m1\n",
+    )
+    .unwrap();
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("identical".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let status_m2 = env.run_bin(&env.home2, &["skills", "status"]);
+    let status_m2_out = String::from_utf8_lossy(&status_m2.stdout);
+    assert!(
+        status_m2_out.contains("identical") && status_m2_out.contains("library -> local"),
+        "{status_m2_out}"
     );
 
     env.assert_no_persistent_local_cache();
@@ -642,7 +896,7 @@ fn portable_skill_lock_syncs_and_strips_machine_fields() {
 
     skills::push(
         &ctx1,
-        PushOptions {
+        SyncOptions {
             all: true,
             ..Default::default()
         },
@@ -686,7 +940,7 @@ fn portable_skill_lock_syncs_and_strips_machine_fields() {
 
     skills::pull(
         &ctx2,
-        PullOptions {
+        SyncOptions {
             all: true,
             ..Default::default()
         },
@@ -731,7 +985,7 @@ fn remove_supports_single_select_scope_picker_flags_and_last_skill_cleanup() {
 
     skills::push(
         &ctx_yes,
-        PushOptions {
+        SyncOptions {
             all: true,
             ..Default::default()
         },
@@ -814,4 +1068,370 @@ fn remove_supports_single_select_scope_picker_flags_and_last_skill_cleanup() {
     assert!(TestEnv::read_state(&env.home).skills.is_empty());
 
     env.assert_no_persistent_local_cache();
+}
+
+#[test]
+fn remote_deletion_not_resurrected_by_push_all() {
+    let env = TestEnv::new();
+    let ctx1 = env.ctx1(ConfirmPolicy::AlwaysYes);
+    let ctx2 = env.ctx2(ConfirmPolicy::AlwaysYes);
+
+    TestEnv::write_skill(&env.home, "doomed", "doomed\n");
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("doomed".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    skills::pull(
+        &ctx2,
+        SyncOptions {
+            skill: Some("doomed".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Machine 1 removes "doomed" from both local and remote.
+    skills::remove(
+        &ctx1,
+        RemoveOptions {
+            skill: Some("doomed".into()),
+            scope: Some(RemoveScope::Both),
+            dry_run: false,
+        },
+    )
+    .unwrap();
+    assert!(!env.remote_has_skill("doomed"));
+
+    // Machine 2 sees `deleted remotely`.
+    let status_out = env.run_bin(&env.home2, &["skills", "status"]);
+    assert!(status_out.status.success(), "{status_out:?}");
+    let stdout = String::from_utf8_lossy(&status_out.stdout);
+    assert!(stdout.contains("deleted remotely"), "{stdout}");
+
+    // `push --all` on Machine 2 must NOT resurrect "doomed" remotely.
+    skills::push(
+        &ctx2,
+        SyncOptions {
+            all: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!env.remote_has_skill("doomed"));
+
+    // Single-skill `push doomed` fails without `--force`.
+    assert!(
+        skills::push(
+            &ctx2,
+            SyncOptions {
+                skill: Some("doomed".into()),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+    assert!(!env.remote_has_skill("doomed"));
+
+    // `remove --local` finishes cleaning up Machine 2 and its state baseline.
+    skills::remove(
+        &ctx2,
+        RemoveOptions {
+            skill: Some("doomed".into()),
+            scope: Some(RemoveScope::Local),
+            dry_run: false,
+        },
+    )
+    .unwrap();
+    assert!(!TestEnv::local_skill_dir(&env.home2, "doomed").exists());
+    assert!(
+        !TestEnv::read_state(&env.home2)
+            .skills
+            .contains_key("doomed")
+    );
+
+    env.assert_no_persistent_local_cache();
+}
+
+#[test]
+fn pull_refuses_to_wipe_local_dir_without_skill_md_unless_forced() {
+    let env = TestEnv::new();
+    let ctx1 = env.ctx1(ConfirmPolicy::AlwaysYes);
+    let ctx2 = env.ctx2(ConfirmPolicy::AlwaysYes);
+
+    TestEnv::write_skill(&env.home, "partial", "remote-skill\n");
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("partial".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Machine 2 has ~/.agents/skills/partial/notes.md without SKILL.md.
+    let partial_local = TestEnv::local_skill_dir(&env.home2, "partial");
+    std::fs::create_dir_all(&partial_local).unwrap();
+    std::fs::write(partial_local.join("notes.md"), "keep my notes\n").unwrap();
+
+    // `pull --all` skips "partial" and preserves notes.md.
+    skills::pull(
+        &ctx2,
+        SyncOptions {
+            all: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(partial_local.join("notes.md")).unwrap(),
+        "keep my notes\n"
+    );
+    assert!(!partial_local.join("SKILL.md").exists());
+
+    // `pull partial` without `--force` fails and preserves notes.md.
+    assert!(
+        skills::pull(
+            &ctx2,
+            SyncOptions {
+                skill: Some("partial".into()),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read_to_string(partial_local.join("notes.md")).unwrap(),
+        "keep my notes\n"
+    );
+
+    // `pull partial --force` overwrites with remote copy.
+    skills::pull(
+        &ctx2,
+        SyncOptions {
+            skill: Some("partial".into()),
+            force: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(partial_local.join("SKILL.md")).unwrap(),
+        "remote-skill\n"
+    );
+    assert!(!partial_local.join("notes.md").exists());
+
+    env.assert_no_persistent_local_cache();
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_both_preserves_local_if_remote_push_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let ctx1 = env.ctx1(ConfirmPolicy::AlwaysYes);
+
+    TestEnv::write_skill(&env.home, "protected", "body\n");
+    std::fs::write(
+        env.home.join(".agents/.skill-lock.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "version": 3,
+            "skills": {
+                "protected": { "source": "org/protected", "sourceType": "github" }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("protected".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Reject pushes in the bare remote repo via pre-receive hook.
+    let hook = Path::new(&env.remote).join("hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    let mut perms = std::fs::metadata(&hook).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook, perms).unwrap();
+
+    let err = skills::remove(
+        &ctx1,
+        RemoveOptions {
+            skill: Some("protected".into()),
+            scope: Some(RemoveScope::Both),
+            dry_run: false,
+        },
+    )
+    .unwrap_err();
+    assert!(!err.to_string().is_empty());
+
+    // Local skill, local lockfile entry, remote skill, and state.json baseline must all survive.
+    assert!(TestEnv::local_skill_dir(&env.home, "protected").exists());
+    assert!(env.remote_has_skill("protected"));
+    assert!(
+        TestEnv::read_state(&env.home)
+            .skills
+            .contains_key("protected")
+    );
+    let local_lock: Value = serde_json::from_str(
+        &std::fs::read_to_string(env.home.join(".agents/.skill-lock.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(local_lock["skills"].get("protected").is_some());
+}
+
+#[test]
+fn pull_validates_local_lockfile_before_overwriting_local_skills() {
+    let env = TestEnv::new();
+    let ctx1 = env.ctx1(ConfirmPolicy::AlwaysYes);
+    let ctx2 = env.ctx2(ConfirmPolicy::AlwaysYes);
+
+    TestEnv::write_skill(&env.home, "ext-a", "v1\n");
+    TestEnv::write_skill(&env.home, "ext-b", "b-v1\n");
+    std::fs::write(
+        env.home.join(".agents/.skill-lock.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "version": 3,
+            "skills": {
+                "ext-a": { "source": "org/a", "sourceType": "github" },
+                "ext-b": { "source": "org/b", "sourceType": "github" }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            all: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Pull ext-a to machine 2, then push v2 from machine 1 so ext-a is RemoteAhead and ext-b is RemoteOnly.
+    skills::pull(
+        &ctx2,
+        SyncOptions {
+            skill: Some("ext-a".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(
+        TestEnv::local_skill_dir(&env.home, "ext-a").join("SKILL.md"),
+        "v2\n",
+    )
+    .unwrap();
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("ext-a".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Corrupt local .skill-lock.json on machine 2.
+    std::fs::write(
+        env.home2.join(".agents/.skill-lock.json"),
+        "{ not valid json",
+    )
+    .unwrap();
+
+    let err = skills::pull(
+        &ctx2,
+        SyncOptions {
+            all: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("parsing"), "{err:#}");
+
+    // Neither ext-a nor ext-b on disk was modified before lock validation failed.
+    assert_eq!(
+        std::fs::read_to_string(TestEnv::local_skill_dir(&env.home2, "ext-a").join("SKILL.md"))
+            .unwrap(),
+        "v1\n"
+    );
+    assert!(!TestEnv::local_skill_dir(&env.home2, "ext-b").exists());
+}
+
+#[test]
+fn setup_bind_clears_state_when_switching_remote() {
+    let env = TestEnv::new();
+    let ctx1 = env.ctx1(ConfirmPolicy::AlwaysYes);
+
+    TestEnv::write_skill(&env.home, "switched", "from-repo1\n");
+    skills::push(
+        &ctx1,
+        SyncOptions {
+            skill: Some("switched".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        TestEnv::read_state(&env.home)
+            .skills
+            .contains_key("switched")
+    );
+
+    // Prepare a second remote repo containing a different version of "switched".
+    let tmp2 = tempfile::tempdir().unwrap();
+    let bare2 = tmp2.path().join("remote2.git");
+    repo::run("git", &["init", "--bare", bare2.to_str().unwrap()], None).unwrap();
+    let remote2 = bare2.to_str().unwrap().to_string();
+
+    let ctx_tmp = Context {
+        home: tmp2.path().join("home"),
+        cwd: tmp2.path().join("home"),
+        config_dir: tmp2.path().join("home/.config/agentfiles"),
+        confirm: ConfirmPolicy::AlwaysYes,
+    };
+    std::fs::create_dir_all(&ctx_tmp.home).unwrap();
+    setup_bind(&ctx_tmp, &remote2, "main", false, OnExisting::Cancel).unwrap();
+    TestEnv::write_skill(&ctx_tmp.home, "switched", "from-repo2\n");
+    skills::push(
+        &ctx_tmp,
+        SyncOptions {
+            skill: Some("switched".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Switch machine 1 to remote2; state.json must be cleared.
+    setup_bind(&ctx1, &remote2, "main", true, OnExisting::Keep).unwrap();
+    assert!(TestEnv::read_state(&env.home).skills.is_empty());
+
+    let status_out = env.run_bin(&env.home, &["skills", "status"]);
+    let stdout = String::from_utf8_lossy(&status_out.stdout);
+    assert!(stdout.contains("differs"), "{stdout}");
+
+    // `pull --all` must not overwrite local copy when state was cleared.
+    skills::pull(
+        &ctx1,
+        SyncOptions {
+            all: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(TestEnv::local_skill_dir(&env.home, "switched").join("SKILL.md"))
+            .unwrap(),
+        "from-repo1\n"
+    );
 }

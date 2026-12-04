@@ -85,7 +85,9 @@ agentfiles instructions list
 | `codex` | `~/.codex/config.toml` | `~/.agents/skills/` | `~/.codex/AGENTS.md` |
 | `gemini` | `~/.gemini/settings.json` | `~/.agents/skills/` | `~/.gemini/GEMINI.md` |
 | `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` | `~/.config/opencode/AGENTS.md` |
-| `claude` | `~/.claude.json` | `~/.claude/skills/` | `~/.claude/CLAUDE.md` |
+| `claude` | `~/.claude.json` | — | `~/.claude/CLAUDE.md` |
+
+`agentfiles skills` syncs `~/.agents/skills/` only (per-harness skill directories like `~/.claude/skills/` are not managed).
 
 ## Build
 
