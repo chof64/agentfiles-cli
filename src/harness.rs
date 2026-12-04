@@ -62,7 +62,7 @@ impl Harness {
 
     pub fn instructions_path(self, home: &Path) -> PathBuf {
         match self {
-            Harness::Antigravity => home.join(".gemini/config/AGENTS.md"),
+            Harness::Antigravity => home.join(".gemini/AGENTS.md"),
             Harness::Claude => home.join(".claude/CLAUDE.md"),
             Harness::Codex => home.join(".codex/AGENTS.md"),
             Harness::Gemini => home.join(".gemini/GEMINI.md"),
@@ -135,4 +135,31 @@ pub enum Target {
     Codex,
     Gemini,
     Opencode,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_paths_match_validated_locations() {
+        let home = Path::new("/tmp/test-home");
+        assert_eq!(
+            Harness::Antigravity.mcp_config_path(home),
+            home.join(".gemini/config/mcp_config.json")
+        );
+        assert!(Harness::Antigravity.uses_standard_skills());
+        assert_eq!(
+            Harness::standard_skills_dir(home),
+            home.join(".agents/skills")
+        );
+        assert_eq!(
+            Harness::Antigravity.custom_skills_dir(home),
+            home.join(".gemini/config/skills")
+        );
+        assert_eq!(
+            Harness::Antigravity.instructions_path(home),
+            home.join(".gemini/AGENTS.md")
+        );
+    }
 }

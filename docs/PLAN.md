@@ -64,7 +64,7 @@ Local configuration:
 | Target | MCP Config | Skills Directory | Instructions File |
 |---|---|---|---|
 | `standard` | — | `~/.agents/skills/` | `~/.agents/AGENTS.md` |
-| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` (standard) | `~/.gemini/config/AGENTS.md` |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` (standard) | `~/.gemini/AGENTS.md` |
 | `codex` | `~/.codex/config.toml` | `~/.agents/skills/` (standard) | `~/.codex/AGENTS.md` |
 | `gemini` | `~/.gemini/settings.json` | `~/.agents/skills/` (standard) | `~/.gemini/GEMINI.md` |
 | `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` (standard) | `~/.config/opencode/AGENTS.md` |
