@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agentfiles-cli"
-version = "0.1.1"
+version = "0.0.0-dev"
 dependencies = [
  "anyhow",
  "clap",
@@ -129,19 +129,6 @@ name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
-
-[[package]]
-name = "dotfiles-cli"
-version = "0.1.2"
-dependencies = [
- "anyhow",
- "clap",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
- "walkdir",
-]
 
 [[package]]
 name = "equivalent"

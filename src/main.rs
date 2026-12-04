@@ -10,7 +10,9 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "agentfiles",
-    version,
+    version = option_env!("AGENTFILES_VERSION")
+        .filter(|v| !v.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION")),
     about = "Sync MCPs, skills, and instructions across AI agent harnesses"
 )]
 struct Cli {
