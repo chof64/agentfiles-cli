@@ -20,19 +20,12 @@ fn uninstall_removes_cli_state_and_nothing_else() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
 
-    for dir in [
-        ".local/bin",
-        ".config/dotfiles",
-        ".local/share/dotfiles/repo",
-        ".local/state/dotfiles/backups",
-    ] {
+    for dir in [".local/bin", ".config/agentfiles", ".local/share"] {
         fs::create_dir_all(home.join(dir)).unwrap();
     }
     for file in [
-        ".local/bin/dotfiles",
-        ".config/dotfiles/config.json",
-        ".local/share/dotfiles/repo/.keep",
-        ".local/state/dotfiles/backups/.keep",
+        ".local/bin/agentfiles",
+        ".config/agentfiles/config.json",
         ".local/share/keep",
         ".config/keep",
     ] {
@@ -42,12 +35,7 @@ fn uninstall_removes_cli_state_and_nothing_else() {
     let out = run(home, &["--uninstall"]);
     assert!(out.status.success(), "{out:?}");
 
-    for gone in [
-        ".local/bin/dotfiles",
-        ".config/dotfiles",
-        ".local/share/dotfiles",
-        ".local/state/dotfiles",
-    ] {
+    for gone in [".local/bin/agentfiles", ".config/agentfiles"] {
         assert!(!home.join(gone).exists(), "{gone} still exists");
     }
     for kept in [".local/share/keep", ".config/keep"] {

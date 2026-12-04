@@ -1,8 +1,8 @@
 #!/bin/sh
-# Install or uninstall dotfiles-cli.
+# Install or uninstall agentfiles-cli.
 #
-#   curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/chof64/dotfiles-cli/main/install.sh | sh -s -- --uninstall
+#   curl -fsSL https://raw.githubusercontent.com/chof64/agentfiles-cli/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/chof64/agentfiles-cli/main/install.sh | sh -s -- --uninstall
 set -eu
 
 [ -n "${HOME:-}" ] || {
@@ -10,8 +10,8 @@ set -eu
     exit 1
 }
 
-REPO=chof64/dotfiles-cli
-BIN=dotfiles
+REPO=chof64/agentfiles-cli
+BIN=agentfiles
 INSTALL_DIR="$HOME/.local/bin"
 
 usage() {
@@ -45,9 +45,7 @@ sha256() {
 do_uninstall() {
     for path in \
         "$INSTALL_DIR/$BIN" \
-        "$HOME/.config/dotfiles" \
-        "$HOME/.local/share/dotfiles" \
-        "$HOME/.local/state/dotfiles"; do
+        "$HOME/.config/agentfiles"; do
         if [ -e "$path" ] || [ -L "$path" ]; then
             rm -rf "$path"
             printf 'removed %s\n' "$path"
