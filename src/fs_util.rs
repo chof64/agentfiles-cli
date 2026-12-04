@@ -7,7 +7,7 @@ use walkdir::WalkDir;
 
 const DENY_DIRS: &[&str] = &[".git", "node_modules", "sessions", "logs", "backups"];
 const DENY_FILES: &[&str] = &["auth.json", "installation_id", "history.jsonl", ".DS_Store"];
-const DENY_SUFFIXES: &[&str] = &[".lock", ".sqlite", ".sqlite-wal", ".sqlite-shm", ".pulled"];
+const DENY_SUFFIXES: &[&str] = &[".sqlite", ".sqlite-wal", ".sqlite-shm"];
 
 pub fn home() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").context("HOME is not set")?;
@@ -307,11 +307,13 @@ mod tests {
         fs::create_dir_all(src.join("scripts")).unwrap();
         fs::write(src.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
         fs::write(src.join("scripts/run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+        fs::write(src.join("scripts/uv.lock"), "version = 1\n").unwrap();
         fs::write(src.join(".DS_Store"), "junk").unwrap();
         fs::write(src.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
 
         let copied = copy_dir_clean(&src, &dst).unwrap();
-        assert_eq!(copied, 2);
+        assert_eq!(copied, 3);
+        assert!(dst.join("scripts/uv.lock").is_file());
         assert!(!dst.join(".DS_Store").exists());
         assert!(!dst.join(".git").exists());
         assert!(dirs_equal_clean(&src, &dst).unwrap());
