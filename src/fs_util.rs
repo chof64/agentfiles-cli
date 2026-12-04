@@ -239,6 +239,13 @@ pub fn collect_clean_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     Ok(out)
 }
 
+/// Computes a lowercase SHA-256 hex digest of `bytes`.
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    finalize_sha256_hex(hasher)
+}
+
 /// Computes a deterministic SHA-256 hex digest over sorted relative paths and file bytes.
 pub fn hash_clean_files(files: &BTreeMap<String, Vec<u8>>) -> String {
     let mut hasher = Sha256::new();
@@ -248,6 +255,10 @@ pub fn hash_clean_files(files: &BTreeMap<String, Vec<u8>>) -> String {
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(bytes);
     }
+    finalize_sha256_hex(hasher)
+}
+
+fn finalize_sha256_hex(hasher: Sha256) -> String {
     hasher
         .finalize()
         .iter()
@@ -356,5 +367,16 @@ mod tests {
         let m1 = BTreeMap::from([("a.txt".into(), b"hi".to_vec())]);
         let m2 = BTreeMap::from([("b.txt".into(), b"hi".to_vec())]);
         assert_ne!(hash_clean_files(&m1), hash_clean_files(&m2));
+    }
+
+    #[test]
+    fn hash_bytes_is_deterministic_and_sensitive() {
+        let a = hash_bytes(b"hello world\n");
+        let b = hash_bytes(b"hello world\n");
+        let c = hash_bytes(b"hello world!\n");
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, c);
+        assert_ne!(hash_bytes(b""), a);
     }
 }

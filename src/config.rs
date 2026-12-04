@@ -30,6 +30,8 @@ impl LocalConfig {
 pub struct SyncState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skills: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub instructions: BTreeMap<String, String>,
 }
 
 impl SyncState {
@@ -198,8 +200,27 @@ mod tests {
             SyncState::default()
         );
 
+        // Existing Phase 1 state.json files without `instructions` deserialize cleanly.
+        std::fs::write(
+            &path,
+            "{\n  \"skills\": {\n    \"demo\": \"abc123\"\n  }\n}\n",
+        )
+        .unwrap();
+        let phase1 = SyncState::load_or_default(&path).unwrap();
+        assert_eq!(
+            phase1.skills.get("demo").map(String::as_str),
+            Some("abc123")
+        );
+        assert!(phase1.instructions.is_empty());
+
         let mut state = SyncState::default();
         state.skills.insert("demo".into(), "abc123".into());
+        state
+            .instructions
+            .insert("AGENTS.md".into(), "def456".into());
+        state
+            .instructions
+            .insert("overrides/opencode/AGENTS.md".into(), "ghi789".into());
         state.save(&path).unwrap();
         assert_eq!(SyncState::load_or_default(&path).unwrap(), state);
     }

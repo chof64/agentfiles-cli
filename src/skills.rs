@@ -2,43 +2,18 @@ use crate::commands::Context;
 use crate::config::SyncState;
 use crate::fs_util;
 use crate::harness::Harness;
-use crate::prompt::{self, ConfirmPolicy, DialoguerSelector, Selector};
+use crate::prompt::{self, DialoguerSelector, Selector};
 use crate::repo::{self, EphemeralRepo};
+use crate::sync::{self, ChangeKind, SyncDirection};
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Map, Value};
-use similar::TextDiff;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+pub use crate::sync::{RemoveScope, SyncStatus as SkillStatus};
+
 const SKILL_LOCK_FILE: &str = ".skill-lock.json";
 const SKILL_LOCK_VERSION: u64 = 3;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillStatus {
-    Synced,
-    LocalOnly,
-    RemoteOnly,
-    RemoteDeleted,
-    LocalAhead,
-    RemoteAhead,
-    Diverged,
-    Differs,
-}
-
-impl SkillStatus {
-    pub fn label(self) -> &'static str {
-        match self {
-            SkillStatus::Synced => "synced",
-            SkillStatus::LocalOnly => "local only",
-            SkillStatus::RemoteOnly => "remote only",
-            SkillStatus::RemoteDeleted => "deleted remotely",
-            SkillStatus::LocalAhead => "local -> library",
-            SkillStatus::RemoteAhead => "library -> local",
-            SkillStatus::Diverged => "diverged",
-            SkillStatus::Differs => "differs",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct SyncOptions {
@@ -46,19 +21,6 @@ pub struct SyncOptions {
     pub all: bool,
     pub dry_run: bool,
     pub force: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SyncDirection {
-    Push,
-    Pull,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoveScope {
-    Local,
-    Remote,
-    Both,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -81,20 +43,8 @@ struct SkillEntry {
 
 impl SkillEntry {
     fn location_label(&self) -> &'static str {
-        match (self.local_files.is_some(), self.remote_files.is_some()) {
-            (true, true) => "both",
-            (true, false) => "local",
-            (false, true) => "library",
-            (false, false) => "missing",
-        }
+        sync::location_label(self.local_files.is_some(), self.remote_files.is_some())
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChangeKind {
-    Added,
-    Removed,
-    Modified,
 }
 
 struct FileChange {
@@ -141,41 +91,11 @@ pub fn status(ctx: &Context) -> Result<()> {
         return Ok(());
     }
 
-    let mut to_push = 0usize;
-    let mut to_pull = 0usize;
-    let mut deleted_remotely = 0usize;
-    let mut diverged = 0usize;
-    let mut differs = 0usize;
-
     print_skill_table(&changed);
-    for entry in &changed {
-        match entry.status {
-            SkillStatus::LocalOnly | SkillStatus::LocalAhead => to_push += 1,
-            SkillStatus::RemoteOnly | SkillStatus::RemoteAhead => to_pull += 1,
-            SkillStatus::RemoteDeleted => deleted_remotely += 1,
-            SkillStatus::Diverged => diverged += 1,
-            SkillStatus::Differs => differs += 1,
-            SkillStatus::Synced => {}
-        }
-    }
-
-    let mut summary = Vec::new();
-    if to_push > 0 {
-        summary.push(format!("{to_push} to push"));
-    }
-    if to_pull > 0 {
-        summary.push(format!("{to_pull} to pull"));
-    }
-    if deleted_remotely > 0 {
-        summary.push(format!("{deleted_remotely} deleted remotely"));
-    }
-    if diverged > 0 {
-        summary.push(format!("{diverged} diverged"));
-    }
-    if differs > 0 {
-        summary.push(format!("{differs} differs"));
-    }
-    println!("\nsummary: {}", summary.join(", "));
+    println!(
+        "\nsummary: {}",
+        sync::format_status_summary(changed.iter().map(|e| e.status))
+    );
     Ok(())
 }
 
@@ -464,7 +384,8 @@ pub fn remove_with_selector(
         bail!("skill '{name}' not found locally or in {}", local.remote);
     }
 
-    let scope = resolve_remove_scope(
+    let scope = sync::resolve_remove_scope(
+        "skill",
         ctx.confirm,
         &local.remote,
         &name,
@@ -732,72 +653,6 @@ fn guard_sync_conflicts(
     Ok(())
 }
 
-fn resolve_remove_scope(
-    policy: ConfirmPolicy,
-    remote_slug: &str,
-    name: &str,
-    exists_local: bool,
-    exists_remote: bool,
-    requested: Option<RemoveScope>,
-    selector: &dyn Selector,
-) -> Result<Option<RemoveScope>> {
-    match requested {
-        Some(RemoveScope::Local) => {
-            if !exists_local {
-                bail!("skill '{name}' is not installed locally");
-            }
-            Ok(Some(RemoveScope::Local))
-        }
-        Some(RemoveScope::Remote) => {
-            if !exists_remote {
-                bail!("skill '{name}' not found in {remote_slug}");
-            }
-            Ok(Some(RemoveScope::Remote))
-        }
-        Some(RemoveScope::Both) => {
-            if !exists_local {
-                bail!(
-                    "skill '{name}' is missing locally (exists only in {remote_slug}); pass --remote instead"
-                );
-            }
-            if !exists_remote {
-                bail!(
-                    "skill '{name}' is missing in {remote_slug} (exists only locally); pass --local instead"
-                );
-            }
-            Ok(Some(RemoveScope::Both))
-        }
-        None => match (exists_local, exists_remote) {
-            (true, false) => Ok(Some(RemoveScope::Local)),
-            (false, true) => Ok(Some(RemoveScope::Remote)),
-            (true, true) => {
-                if policy != ConfirmPolicy::Interactive {
-                    bail!(
-                        "skill '{name}' exists both locally and in {remote_slug}; specify --local, --remote, or --both"
-                    );
-                }
-                let choices = vec![
-                    "Local only".to_string(),
-                    "Remote only".to_string(),
-                    "Both local and remote".to_string(),
-                    "Cancel".to_string(),
-                ];
-                let pick = selector.select(
-                    &format!("'{name}' exists locally and in {remote_slug}. Remove from"),
-                    &choices,
-                )?;
-                Ok(match pick {
-                    Some(0) => Some(RemoveScope::Local),
-                    Some(1) => Some(RemoveScope::Remote),
-                    Some(2) => Some(RemoveScope::Both),
-                    _ => None,
-                })
-            }
-            (false, false) => Ok(None),
-        },
-    }
-}
-
 fn inspect_all_skills(
     local_root: &Path,
     remote_root: &Path,
@@ -838,7 +693,8 @@ fn inspect_skill(
     let remote_hash = remote_files.as_ref().map(fs_util::hash_clean_files);
     let baseline = state.skills.get(name).map(String::as_str);
 
-    let Some(status) = classify_status(local_hash.as_deref(), remote_hash.as_deref(), baseline)
+    let Some(status) =
+        sync::classify_status(local_hash.as_deref(), remote_hash.as_deref(), baseline)
     else {
         return Ok(None);
     };
@@ -853,28 +709,6 @@ fn inspect_skill(
         remote_hash,
         status,
     }))
-}
-
-fn classify_status(
-    local_hash: Option<&str>,
-    remote_hash: Option<&str>,
-    baseline_hash: Option<&str>,
-) -> Option<SkillStatus> {
-    match (local_hash, remote_hash) {
-        (Some(l), Some(r)) if l == r => Some(SkillStatus::Synced),
-        (Some(l), Some(r)) => match baseline_hash {
-            Some(b) if r == b => Some(SkillStatus::LocalAhead),
-            Some(b) if l == b => Some(SkillStatus::RemoteAhead),
-            Some(_) => Some(SkillStatus::Diverged),
-            None => Some(SkillStatus::Differs),
-        },
-        (Some(_), None) => match baseline_hash {
-            Some(_) => Some(SkillStatus::RemoteDeleted),
-            None => Some(SkillStatus::LocalOnly),
-        },
-        (None, Some(_)) => Some(SkillStatus::RemoteOnly),
-        (None, None) => None,
-    }
 }
 
 fn is_skill_dir(dir: &Path) -> bool {
@@ -976,12 +810,7 @@ fn compute_file_changes(
 fn format_stat_lines(changes: &[FileChange]) -> String {
     let mut out = String::new();
     for change in changes {
-        let sigil = match change.kind {
-            ChangeKind::Added => '+',
-            ChangeKind::Modified => '~',
-            ChangeKind::Removed => '-',
-        };
-        out.push_str(&format!("  {sigil} {}\n", change.rel));
+        out.push_str(&format!("  {} {}\n", change.kind.sigil(), change.rel));
     }
     out
 }
@@ -1021,8 +850,9 @@ fn print_skill_diff(entry: &SkillEntry, single_skill: bool, stat_only: bool) {
         if !single_skill && change.kind != ChangeKind::Modified {
             continue;
         }
-        let patch = format_file_patch(
-            change,
+        let patch = sync::format_unified_patch(
+            &change.rel,
+            change.kind,
             old.get(&change.rel).map(Vec::as_slice),
             new.get(&change.rel).map(Vec::as_slice),
             old_prefix,
@@ -1030,36 +860,6 @@ fn print_skill_diff(entry: &SkillEntry, single_skill: bool, stat_only: bool) {
         );
         print!("{patch}");
     }
-}
-
-fn format_file_patch(
-    change: &FileChange,
-    old_bytes: Option<&[u8]>,
-    new_bytes: Option<&[u8]>,
-    old_prefix: &str,
-    new_prefix: &str,
-) -> String {
-    let old_label = format!("{old_prefix}/{}", change.rel);
-    let new_label = format!("{new_prefix}/{}", change.rel);
-
-    let old_bytes = old_bytes.unwrap_or(&[]);
-    let new_bytes = new_bytes.unwrap_or(&[]);
-    let (Ok(old_str), Ok(new_str)) = (
-        std::str::from_utf8(old_bytes),
-        std::str::from_utf8(new_bytes),
-    ) else {
-        return match change.kind {
-            ChangeKind::Added => format!("binary file added: {new_label}\n"),
-            ChangeKind::Removed => format!("binary file removed: {old_label}\n"),
-            ChangeKind::Modified => format!("binary file differs: {old_label} vs {new_label}\n"),
-        };
-    };
-
-    TextDiff::from_lines(old_str, new_str)
-        .unified_diff()
-        .context_radius(3)
-        .header(&old_label, &new_label)
-        .to_string()
 }
 
 fn collect_stage_paths(repo: &EphemeralRepo) -> Vec<&'static str> {
@@ -1240,43 +1040,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classify_status_covers_all_three_way_cases() {
-        assert_eq!(classify_status(None, None, None), None);
-        assert_eq!(
-            classify_status(Some("a"), None, None),
-            Some(SkillStatus::LocalOnly)
-        );
-        assert_eq!(
-            classify_status(Some("a"), None, Some("base")),
-            Some(SkillStatus::RemoteDeleted)
-        );
-        assert_eq!(
-            classify_status(None, Some("a"), None),
-            Some(SkillStatus::RemoteOnly)
-        );
-        assert_eq!(
-            classify_status(Some("a"), Some("a"), Some("b")),
-            Some(SkillStatus::Synced)
-        );
-        assert_eq!(
-            classify_status(Some("a"), Some("b"), None),
-            Some(SkillStatus::Differs)
-        );
-        assert_eq!(
-            classify_status(Some("a"), Some("base"), Some("base")),
-            Some(SkillStatus::LocalAhead)
-        );
-        assert_eq!(
-            classify_status(Some("base"), Some("b"), Some("base")),
-            Some(SkillStatus::RemoteAhead)
-        );
-        assert_eq!(
-            classify_status(Some("a"), Some("b"), Some("base")),
-            Some(SkillStatus::Diverged)
-        );
-    }
-
-    #[test]
     fn sanitize_lock_entry_strips_timestamps_and_skips_local_and_self() {
         let external = serde_json::json!({
             "source": "vercel-labs/agent-desktop",
@@ -1320,8 +1083,9 @@ mod tests {
         assert!(stat.contains("+ extra.txt"));
         assert!(stat.contains("- old.bin"));
 
-        let text_patch = format_file_patch(
-            &changes[0],
+        let text_patch = sync::format_unified_patch(
+            &changes[0].rel,
+            changes[0].kind,
             old.get("SKILL.md").map(Vec::as_slice),
             new.get("SKILL.md").map(Vec::as_slice),
             "library",
@@ -1332,63 +1096,14 @@ mod tests {
         assert!(text_patch.contains("-line2"));
         assert!(text_patch.contains("+line2-edited"));
 
-        let bin_patch = format_file_patch(
-            &changes[2],
+        let bin_patch = sync::format_unified_patch(
+            &changes[2].rel,
+            changes[2].kind,
             old.get("old.bin").map(Vec::as_slice),
             None,
             "library",
             "local",
         );
         assert!(bin_patch.contains("binary file removed: library/old.bin"));
-    }
-
-    struct StubSelector {
-        pick: Option<usize>,
-    }
-
-    impl Selector for StubSelector {
-        fn multi_select(&self, _prompt: &str, _items: &[String]) -> Result<Vec<usize>> {
-            Ok(Vec::new())
-        }
-
-        fn select(&self, _prompt: &str, _items: &[String]) -> Result<Option<usize>> {
-            Ok(self.pick)
-        }
-    }
-
-    #[test]
-    fn resolve_remove_scope_handles_interactive_picker_and_flags() {
-        for (pick, expected) in [
-            (Some(0), Some(RemoveScope::Local)),
-            (Some(1), Some(RemoveScope::Remote)),
-            (Some(2), Some(RemoveScope::Both)),
-            (Some(3), None),
-            (None, None),
-        ] {
-            let got = resolve_remove_scope(
-                ConfirmPolicy::Interactive,
-                "alice/.agentfiles",
-                "demo",
-                true,
-                true,
-                None,
-                &StubSelector { pick },
-            )
-            .unwrap();
-            assert_eq!(got, expected);
-        }
-
-        assert!(
-            resolve_remove_scope(
-                ConfirmPolicy::AlwaysYes,
-                "alice/.agentfiles",
-                "demo",
-                true,
-                true,
-                None,
-                &StubSelector { pick: Some(0) },
-            )
-            .is_err()
-        );
     }
 }
