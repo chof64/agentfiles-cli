@@ -105,7 +105,7 @@ approval_mode = "approve"
     std::fs::create_dir_all(oc_path.parent().unwrap()).unwrap();
     std::fs::write(
         &oc_path,
-        r#"{"plugins":["my-plugin"],"mcp":{"servers":{"eupheme":{"enabled":true}}}}"#,
+        r#"{"plugins":["my-plugin"],"mcp":{"servers":{"eupheme":{"disabled":true}}}}"#,
     )
     .unwrap();
 
@@ -194,7 +194,7 @@ approval_mode = "approve"
     // Verify OpenCode v2 structure + preservation.
     let oc_json: Value = serde_json::from_str(&std::fs::read_to_string(&oc_path).unwrap()).unwrap();
     assert_eq!(oc_json["plugins"][0], "my-plugin");
-    assert_eq!(oc_json["mcp"]["servers"]["eupheme"]["enabled"], true);
+    assert_eq!(oc_json["mcp"]["servers"]["eupheme"]["disabled"], true);
     assert_eq!(oc_json["mcp"]["servers"]["eupheme"]["type"], "remote");
     assert_eq!(oc_json["mcp"]["servers"]["ddg_search"]["type"], "local");
     assert_eq!(

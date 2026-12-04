@@ -24,7 +24,7 @@ A Rust CLI that manages **MCPs**, **skills**, and **instructions** across AI cod
 4. **Surgical harness adapters.**
    Each harness keeps its native format and unmanaged keys intact:
    - `codex`: `~/.codex/config.toml` (`[mcp_servers.<name>]` via `toml_edit`, preserving comments, `[projects]`, and `[mcp_servers.<name>.tools]`)
-   - `opencode`: `~/.config/opencode/opencode.json` (`mcp.servers.<name>` v2 schema: `type: "local"|"remote"`, `command: [...]`, `environment`, `{env:VAR}`, preserving `plugins` & `enabled`)
+   - `opencode`: `~/.config/opencode/opencode.json` (`mcp.servers.<name>` v2 schema: `type: "local"|"remote"`, `command: [...]`, `environment`, `{env:VAR}`, preserving `plugins` & `disabled`)
    - `claude`: `~/.claude.json` (`mcpServers.<name>`, preserving `machineID`, `userID`, `projects`, etc.)
    - `antigravity`: `~/.gemini/config/mcp_config.json` (`mcpServers.<name>`, `url` / legacy `serverUrl` import, preserving `disabled`)
    - `gemini`: `~/.gemini/settings.json` (`mcpServers.<name>`, `httpUrl`, preserving unrelated keys)
@@ -64,7 +64,7 @@ Local configuration:
 | Target | MCP Config | Skills Directory | Instructions File |
 |---|---|---|---|
 | `standard` | — | `~/.agents/skills/` | `~/.agents/AGENTS.md` |
-| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` (standard) | `~/.gemini/config/AGENTS.md` |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` (standard) | `~/.gemini/AGENTS.md` |
 | `codex` | `~/.codex/config.toml` | `~/.agents/skills/` (standard) | `~/.codex/AGENTS.md` |
 | `gemini` | `~/.gemini/settings.json` | `~/.agents/skills/` (standard) | `~/.gemini/GEMINI.md` |
 | `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` (standard) | `~/.config/opencode/AGENTS.md` |
