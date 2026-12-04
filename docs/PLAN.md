@@ -149,7 +149,7 @@ Uses the de facto `mcpServers` JSON format:
 ### Offline Translation (`agentfiles apply [--to antigravity,opencode] [--dry-run]`)
 
 1. **`antigravity`:**
-   - **Instructions:** Atomic copy of effective `AGENTS.md` to `~/.gemini/config/AGENTS.md` (replaces existing symlinks safely).
+   - **Instructions:** Atomic copy of effective `AGENTS.md` to `~/.gemini/AGENTS.md` (replaces existing symlinks safely).
    - **MCP (`~/.gemini/config/mcp_config.json`):** Authoritatively writes `mcpServers` (`command`/`args`/`env`/`cwd` or `url`/`headers`, `disabled`, keeping `${VAR}` syntax) while preserving sibling top-level keys if present.
 2. **`opencode`:**
    - **Instructions:** Atomic copy of effective `AGENTS.md` to `~/.config/opencode/AGENTS.md`.
@@ -171,7 +171,7 @@ Two complementary test layers:
 2. **Real-harness CI verification job (`macos-latest`):** Publicly installs `opencode` (`homebrew-core`) and `antigravity-cli` (`homebrew-cask`) with zero auth/API keys, runs the compiled `agentfiles apply` binary against a fixture `~/.agents/` in an isolated `HOME` / `XDG_*` environment, and validates:
    - `HOME="$TMP" agy mcp list` contains every expected server, transport (`stdio` / `http`), status (`enabled` / `disabled`), and command/URL, and omits `null`-excluded servers.
    - `HOME="$TMP" XDG_CONFIG_HOME="$TMP/.config" ... opencode --standalone debug config` JSON output contains every expected server under `mcp.servers` with exact translated fields and preserved `plugins`.
-   - Translated `AGENTS.md` files exist at `~/.gemini/config/AGENTS.md` and `~/.config/opencode/AGENTS.md` with expected canonical vs overridden text.
+   - Translated `AGENTS.md` files exist at `~/.gemini/AGENTS.md` and `~/.config/opencode/AGENTS.md` with expected canonical vs overridden text.
    - **Verified CLI catch:** Both `agy` and `opencode` exit `0` and silently drop malformed server entries rather than failing, so CI assertions must validate parsed output contents rather than relying on exit code alone.
 
 ---
@@ -183,7 +183,7 @@ Two complementary test layers:
 | Target | MCP Config | Skills Directory | Instructions File | Status |
 |---|---|---|---|---|
 | `standard` | `~/.agents/mcp.json` (canonical) | `~/.agents/skills/` | `~/.agents/AGENTS.md` | Phase 1 (skills) / Phase 2 (MCP & instructions) |
-| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` (native) | `~/.gemini/config/AGENTS.md` | Phase 2 translator target |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` (native) | `~/.gemini/AGENTS.md` | Phase 2 translator target |
 | `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` (native) | `~/.config/opencode/AGENTS.md` | Phase 2 translator target |
 
 *(Legacy `codex`, `gemini`, and `claude` adapters remain in `src/mcp.rs` and `src/instructions.rs` until Phase 2 replaces them.)*

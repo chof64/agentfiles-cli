@@ -1261,7 +1261,7 @@ approval_mode = "approve"
         std::fs::create_dir_all(oc_path.parent().unwrap()).unwrap();
         std::fs::write(
             &oc_path,
-            r#"{"plugins":["foo"],"mcp":{"servers":{"api":{"enabled":false}}}}"#,
+            r#"{"plugins":["foo"],"mcp":{"servers":{"api":{"disabled":true}}}}"#,
         )
         .unwrap();
 
@@ -1304,7 +1304,7 @@ approval_mode = "approve"
         let oc_json: Value =
             serde_json::from_str(&std::fs::read_to_string(&oc_path).unwrap()).unwrap();
         assert_eq!(oc_json["plugins"][0], "foo");
-        assert_eq!(oc_json["mcp"]["servers"]["api"]["enabled"], false);
+        assert_eq!(oc_json["mcp"]["servers"]["api"]["disabled"], true);
         assert_eq!(
             oc_json["mcp"]["servers"]["api"]["headers"]["X-API-Key"],
             "{env:API_KEY}"

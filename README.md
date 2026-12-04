@@ -81,7 +81,7 @@ agentfiles instructions list
 | Target | MCP Config | Skills Dir | Instructions |
 |---|---|---|---|
 | `standard` | — | `~/.agents/skills/` | `~/.agents/AGENTS.md` |
-| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` | `~/.gemini/config/AGENTS.md` |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` | `~/.gemini/AGENTS.md` |
 | `codex` | `~/.codex/config.toml` | `~/.agents/skills/` | `~/.codex/AGENTS.md` |
 | `gemini` | `~/.gemini/settings.json` | `~/.agents/skills/` | `~/.gemini/GEMINI.md` |
 | `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` | `~/.config/opencode/AGENTS.md` |
