@@ -25,6 +25,35 @@ impl LocalConfig {
     }
 }
 
+/// `~/.config/agentfiles/state.json` — minimal local hash baseline for 3-way sync detection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skills: BTreeMap<String, String>,
+}
+
+impl SyncState {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    pub fn load_or_default(path: &Path) -> Result<Self> {
+        if path.exists() {
+            Self::load(path)
+        } else {
+            Ok(Self::default())
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = serde_json::to_string_pretty(self).context("serializing sync state")?;
+        fs_util::write_atomic(path, format!("{text}\n").as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
+    }
+}
+
 /// `agentfiles.toml` — repository manifest and skill provenance metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryManifest {
@@ -213,5 +242,20 @@ mod tests {
         };
         cfg.save(&path).unwrap();
         assert_eq!(LocalConfig::load(&path).unwrap(), cfg);
+    }
+
+    #[test]
+    fn sync_state_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.json");
+        assert_eq!(
+            SyncState::load_or_default(&path).unwrap(),
+            SyncState::default()
+        );
+
+        let mut state = SyncState::default();
+        state.skills.insert("demo".into(), "abc123".into());
+        state.save(&path).unwrap();
+        assert_eq!(SyncState::load_or_default(&path).unwrap(), state);
     }
 }

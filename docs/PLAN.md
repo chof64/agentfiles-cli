@@ -11,7 +11,7 @@ A Rust CLI that manages **MCPs**, **skills**, and **instructions** across AI cod
 ## 1. Core Decisions
 
 1. **Remote repo = the Library; no persistent local clone.**
-   Every library read/write performs a shallow clone into a temporary directory (`tempfile::TempDir`) and removes it automatically when the command finishes or errors. The only persistent file owned by `agentfiles` is `~/.config/agentfiles/config.json` (`remote`, `branch`). No `~/.local/share/agentfiles` or `~/.local/state/agentfiles`.
+   Every library read/write performs a shallow clone into a temporary directory (`tempfile::TempDir`) and removes it automatically when the command finishes or errors. Only `~/.config/agentfiles/config.json` (`remote`, `branch`) and `~/.config/agentfiles/state.json` (minimal SHA-256 skill baseline hashes for 3-way sync direction detection) persist locally. No `~/.local/share/agentfiles` or `~/.local/state/agentfiles`.
 
 2. **Opt-in local installation with immediate apply.**
    - Adding an item without `--to` stores it only in the remote library.
@@ -29,12 +29,12 @@ A Rust CLI that manages **MCPs**, **skills**, and **instructions** across AI cod
    - `antigravity`: `~/.gemini/config/mcp_config.json` (`mcpServers.<name>`, `url` / legacy `serverUrl` import, preserving `disabled`)
    - `gemini`: `~/.gemini/settings.json` (`mcpServers.<name>`, `httpUrl`, preserving unrelated keys)
 
-5. **Standard-first for global skills.**
-   `antigravity`, `codex`, `gemini`, and `opencode` natively scan `~/.agents/skills/` globally. Only `claude` requires its own global directory (`~/.claude/skills/`). Targeting any standard harness installs once to `~/.agents/skills/<name>` and reports all covered standard harnesses.
+5. **Canonical skills sync (`~/.agents/skills/` + portable `.skill-lock.json`).**
+   `agentfiles skills` treats `~/.agents/skills/<name>/` as the canonical local skill tree and syncs it two-way with `<remote>/skills/<name>/`, using `~/.config/agentfiles/state.json` for 3-way direction detection (`synced`, `local -> library`, `library -> local`, `diverged`, `differs`, `local only`, `remote only`), conflict guards (`--force` to overwrite), unified diffs, and interactive selection. Portable `.skill-lock.json` entries (with machine-local fields stripped) sync per skill alongside `skills/`.
 
 6. **Explicit confirmations for destructive/shared removals.**
-   - `remove <name>` without `--from` confirms before deleting directly from the remote library (leaving local installs intact).
-   - `skill remove <name> --from <target>` confirms when deleting from shared `~/.agents/skills/<name>`.
+   - `skills remove [name] [--local|--remote|--both]` confirms before removing locally, remotely, or both (and prompts for scope when present in both).
+   - `remove <name>` for `mcp` / `instructions` without `--from` confirms before deleting directly from the remote library (leaving local installs intact).
    - `instructions remove --from standard` confirms if any harness instruction path symlinks to `~/.agents/AGENTS.md`.
    - `-y` / `--yes` skips prompts; non-TTY stdin refuses without `--yes`.
 
@@ -46,16 +46,18 @@ A Rust CLI that manages **MCPs**, **skills**, and **instructions** across AI cod
 <user>/.agentfiles/
 ├── README.md
 ├── .gitignore
-├── agentfiles.toml        # library manifest + external skill provenance/commit tracking
+├── agentfiles.toml        # library manifest (kept for setup compatibility)
 ├── mcps.toml              # canonical MCP catalog (transport, env var references only)
+├── .skill-lock.json       # portable external skill lock entries (machine fields stripped)
 ├── instructions/
 │   └── AGENTS.md          # canonical global instructions (with {{HOME}} placeholders)
 └── skills/
-    └── <skill-name>/      # vendored custom and external skills
+    └── <skill-name>/      # canonical skill directories
 ```
 
 Local configuration:
 - `~/.config/agentfiles/config.json`: `{ "remote": "<owner>/<repo>", "branch": "main" }`
+- `~/.config/agentfiles/state.json`: `{ "skills": { "<name>": "<sha256>" } }`
 
 ---
 
@@ -79,13 +81,13 @@ src/
 ├── main.rs          # clap CLI entrypoint
 ├── lib.rs           # library module exports
 ├── commands.rs      # setup & execution context
-├── config.rs        # LocalConfig, LibraryManifest, McpCatalog
-├── fs_util.rs       # atomic writes, clean dir copy/compare, hard deny list
+├── config.rs        # LocalConfig, SyncState, LibraryManifest, McpCatalog
+├── fs_util.rs       # atomic writes, clean dir copy/compare/hash, hard deny list
 ├── harness.rs       # Harness & Target enums and path mapping
 ├── instructions.rs  # instructions upload / add / list / remove
 ├── mcp.rs           # MCP catalog ops + 5 harness adapters + secret guards
-├── prompt.rs        # confirmation prompt policy
+├── prompt.rs        # confirmation prompt policy & interactive selector trait
 ├── render.rs        # {{HOME}} rendering & reverse-rendering
 ├── repo.rs          # EphemeralRepo shallow clone + git/gh wrappers
-└── skill.rs         # npx skills wrapper, upload, install, update, remove
+└── skills.rs        # canonical ~/.agents/skills 3-way sync, diff, portable lock sync
 ```

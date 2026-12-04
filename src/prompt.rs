@@ -39,6 +39,37 @@ pub fn confirm_with_io<R: BufRead, W: Write>(
     Ok(matches!(answer.as_str(), "y" | "yes"))
 }
 
+pub trait Selector {
+    fn multi_select(&self, prompt: &str, items: &[String]) -> Result<Vec<usize>>;
+    fn select(&self, prompt: &str, items: &[String]) -> Result<Option<usize>>;
+}
+
+pub struct DialoguerSelector;
+
+impl Selector for DialoguerSelector {
+    fn multi_select(&self, prompt: &str, items: &[String]) -> Result<Vec<usize>> {
+        if !std::io::stdin().is_terminal() {
+            bail!("{prompt}\nnon-interactive stdin; pass explicit arguments instead");
+        }
+        dialoguer::MultiSelect::new()
+            .with_prompt(prompt)
+            .items(items)
+            .interact()
+            .with_context(|| format!("running multi-select prompt: {prompt}"))
+    }
+
+    fn select(&self, prompt: &str, items: &[String]) -> Result<Option<usize>> {
+        if !std::io::stdin().is_terminal() {
+            bail!("{prompt}\nnon-interactive stdin; pass explicit arguments instead");
+        }
+        dialoguer::Select::new()
+            .with_prompt(prompt)
+            .items(items)
+            .interact_opt()
+            .with_context(|| format!("running selection prompt: {prompt}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

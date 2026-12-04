@@ -39,6 +39,10 @@ impl Context {
         self.config_dir.join("config.json")
     }
 
+    pub fn state_path(&self) -> PathBuf {
+        self.config_dir.join("state.json")
+    }
+
     pub fn load(&self) -> Result<LocalConfig> {
         LocalConfig::load(&self.config_path()).with_context(|| {
             format!(

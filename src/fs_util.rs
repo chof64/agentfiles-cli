@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -245,6 +246,27 @@ pub fn dirs_equal_clean(a: &Path, b: &Path) -> Result<bool> {
     Ok(collect_clean_files(a)? == collect_clean_files(b)?)
 }
 
+/// Computes a deterministic SHA-256 hex digest over sorted relative paths and file bytes.
+pub fn hash_clean_files(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut hasher = Sha256::new();
+    for (rel, bytes) in files {
+        hasher.update((rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn hash_dir_clean(root: &Path) -> Result<String> {
+    let files = collect_clean_files(root)?;
+    Ok(hash_clean_files(&files))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,5 +339,31 @@ mod tests {
         assert!(!dst.join(".DS_Store").exists());
         assert!(!dst.join(".git").exists());
         assert!(dirs_equal_clean(&src, &dst).unwrap());
+    }
+
+    #[test]
+    fn hash_clean_files_is_deterministic_and_ignores_denied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        fs::create_dir_all(a.join(".git")).unwrap();
+        fs::create_dir_all(&b).unwrap();
+
+        fs::write(a.join("SKILL.md"), "hello").unwrap();
+        fs::write(a.join(".DS_Store"), "junk-a").unwrap();
+        fs::write(a.join(".git/HEAD"), "ref").unwrap();
+        fs::write(b.join("SKILL.md"), "hello").unwrap();
+
+        let ha = hash_dir_clean(&a).unwrap();
+        let hb = hash_dir_clean(&b).unwrap();
+        assert_eq!(ha, hb);
+        assert_eq!(ha.len(), 64);
+
+        fs::write(b.join("SKILL.md"), "changed").unwrap();
+        assert_ne!(ha, hash_dir_clean(&b).unwrap());
+
+        let m1 = BTreeMap::from([("a.txt".into(), b"hi".to_vec())]);
+        let m2 = BTreeMap::from([("b.txt".into(), b"hi".to_vec())]);
+        assert_ne!(hash_clean_files(&m1), hash_clean_files(&m2));
     }
 }
