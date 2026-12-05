@@ -21,7 +21,7 @@ A Rust CLI that manages AI coding agent configuration around the standard `~/.ag
 3. **Ephemeral remote clones; minimal local state.**
    Every library read/write performs a shallow clone into a temporary directory (`tempfile::TempDir`) and removes it automatically when the command finishes or errors. Only two files persist under `~/.config/agentfiles/`:
    - `config.json`: `{ "remote": "<owner>/<repo>", "branch": "main" }`
-   - `state.json`: `{ "skills": { "<name>": "<sha256>" } }` (minimal SHA-256 baseline hashes for 3-way sync direction detection)
+   - `state.json`: `{ "skills": { "<name>": "<sha256>" }, "instructions": { "<rel-path>": "<sha256>" } }` (minimal SHA-256 baseline hashes for 3-way sync direction detection)
    No `~/.local/share/agentfiles` or `~/.local/state/agentfiles` is created.
 
 4. **Atomic writes & copy-by-default.**
@@ -39,25 +39,25 @@ A Rust CLI that manages AI coding agent configuration around the standard `~/.ag
 ├── skills/
 │   └── <skill-name>/              # [Phase 1 - done] canonical skill directories (SKILL.md, scripts/, ...)
 ├── .skill-lock.json               # [Phase 1 - done] portable external skill lock entries (version: 3)
-├── AGENTS.md                      # [Phase 2 - planned] canonical global instructions ({{HOME}} on remote)
+├── AGENTS.md                      # [Phase 2 - done] canonical global instructions ({{HOME}} on remote)
 ├── mcp.json                       # [Phase 2 - planned] canonical MCP definitions (mcpServers)
-└── overrides/                     # [Phase 2 - planned] optional per-harness overrides
+└── overrides/                     # [Phase 2 - instructions done; MCP planned] optional per-harness overrides
     ├── antigravity/
-    │   ├── AGENTS.md              # optional whole-file replacement
-    │   └── mcp.json               # optional server-level canonical overlay
+    │   ├── AGENTS.md              # [Phase 2 - done] optional whole-file replacement
+    │   └── mcp.json               # [Phase 2 - planned] optional server-level canonical overlay
     └── opencode/
-        ├── AGENTS.md              # optional whole-file replacement
-        └── mcp.json               # optional server-level canonical overlay
+        ├── AGENTS.md              # [Phase 2 - done] optional whole-file replacement
+        └── mcp.json               # [Phase 2 - planned] optional server-level canonical overlay
 ```
 
 Local metadata:
 - `~/.config/agentfiles/config.json`: remote repository and branch binding (switching remote/branch during `setup` clears stale `state.json`).
 - `~/.config/agentfiles/state.json`: SHA-256 clean-tree baseline hashes used for 3-way sync detection.
 
-Transitional legacy files (retained intact during Phase 1; retired in Phase 2):
+Transitional legacy files (retained intact until Phase 2 MCP lands):
 - `agentfiles.toml` (empty repository marker written by `setup_bind` to identify `agentfiles`-managed repos)
 - `mcps.toml` (TOML MCP catalog managed by legacy `agentfiles mcp`)
-- `instructions/AGENTS.md` (managed by legacy `agentfiles instructions`)
+- `instructions/AGENTS.md` (retired in Phase 2 instructions; migration hint emitted if present on remote without `AGENTS.md`)
 
 ---
 
@@ -96,7 +96,16 @@ Replaced the old `skill` command and removed `--to` / `add` (since `antigravity`
 
 ---
 
-## 4. Phase 2 — Canonical `AGENTS.md` + `mcp.json` Sync, Overrides & Harness Translator (Planned)
+## 4. Phase 2 — Canonical `AGENTS.md` + `mcp.json` Sync, Overrides & Harness Translator (Instructions Done; MCP Planned)
+
+### Implemented: Canonical Instructions Sync & Offline `apply`
+
+Implemented across `src/instructions.rs`, `src/sync.rs`, `src/harness.rs` (`ApplyHarness`), `src/config.rs`, `src/fs_util.rs`, `src/main.rs`, and verified in `tests/instructions.rs`.
+
+- **Commands:** `agentfiles instructions list|status|diff|push|pull|remove|apply` and top-level `agentfiles apply [--to antigravity,opencode] [--dry-run]`, plus `instructions pull --to <harnesses>` (pulls relevant canonical files into `~/.agents/` and applies them to those harness(es), supporting comma-separated targets) and `instructions pull --apply [--to ...]`.
+- **Canonical paths & overrides:** Syncs `~/.agents/AGENTS.md` and optional per-harness whole-file replacements `~/.agents/overrides/{antigravity,opencode}/AGENTS.md` with `{{HOME}}` reverse-rendering/rendering and `state.json` (`instructions`) 3-way hash baselines.
+- **Offline translation:** `apply` writes effective rendered instructions atomically to `~/.gemini/AGENTS.md` (`antigravity`) and `~/.config/opencode/AGENTS.md` (`opencode`), replacing pre-existing symlinks without mutating targets.
+- **Legacy migration:** Emits a stderr migration note when a remote still contains `instructions/AGENTS.md` without `AGENTS.md`.
 
 ### Initial Target Harnesses
 
@@ -182,26 +191,27 @@ Two complementary test layers:
 
 | Target | MCP Config | Skills Directory | Instructions File | Status |
 |---|---|---|---|---|
-| `standard` | `~/.agents/mcp.json` (canonical) | `~/.agents/skills/` | `~/.agents/AGENTS.md` | Phase 1 (skills) / Phase 2 (MCP & instructions) |
-| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` (native) | `~/.gemini/AGENTS.md` | Phase 2 translator target |
-| `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` (native) | `~/.config/opencode/AGENTS.md` | Phase 2 translator target |
+| `standard` | `~/.agents/mcp.json` (canonical) | `~/.agents/skills/` | `~/.agents/AGENTS.md` | Phase 1 (skills) & Phase 2 (instructions) done / Phase 2 (MCP planned) |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` (native) | `~/.gemini/AGENTS.md` | Phase 2 instructions done / MCP planned |
+| `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` (native) | `~/.config/opencode/AGENTS.md` | Phase 2 instructions done / MCP planned |
 
-*(Legacy `codex`, `gemini`, and `claude` adapters remain in `src/mcp.rs` and `src/instructions.rs` until Phase 2 replaces them.)*
+*(Legacy `codex`, `gemini`, and `claude` adapters remain in `src/mcp.rs` until Phase 2 MCP replaces them.)*
 
-### Current Source Layout (Phase 1)
+### Current Source Layout
 
 ```text
 src/
-├── main.rs          # clap CLI entrypoint (`setup`, `skills`, transitional `mcp` & `instructions`)
+├── main.rs          # clap CLI entrypoint (`setup`, `skills`, `instructions`, `apply`, transitional `mcp`)
 ├── lib.rs           # library module exports
 ├── commands.rs      # setup & execution context (`config.json`, `state.json`)
 ├── config.rs        # LocalConfig, SyncState, LibraryManifest, McpCatalog
 ├── fs_util.rs       # atomic writes, clean dir copy/compare/SHA-256 hash, hard deny list
-├── harness.rs       # Harness & Target enums and path mapping
-├── instructions.rs  # transitional instructions upload / add / list / remove (replaced in Phase 2)
-├── mcp.rs           # transitional MCP catalog ops + 5 adapters (replaced in Phase 2)
+├── harness.rs       # ApplyHarness (`antigravity`, `opencode`) + transitional Harness & McpTarget
+├── instructions.rs  # canonical ~/.agents/AGENTS.md & overrides 3-way sync + offline apply
+├── mcp.rs           # transitional MCP catalog ops + 5 adapters (replaced in Phase 2 MCP)
 ├── prompt.rs        # confirmation policy & Selector / DialoguerSelector
 ├── render.rs        # {{HOME}} rendering & reverse-rendering
 ├── repo.rs          # EphemeralRepo shallow clone + git/gh wrappers
-└── skills.rs        # canonical ~/.agents/skills 3-way sync, diff, portable .skill-lock.json sync
+├── skills.rs        # canonical ~/.agents/skills 3-way sync, diff, portable .skill-lock.json sync
+└── sync.rs          # shared 3-way sync status, summary, unified diff, and remove-scope helpers
 ```

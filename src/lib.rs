@@ -8,3 +8,4 @@ pub mod prompt;
 pub mod render;
 pub mod repo;
 pub mod skills;
+pub mod sync;

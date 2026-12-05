@@ -1,6 +1,9 @@
 use agentfiles_cli::commands::{self, Context, OnExisting};
-use agentfiles_cli::harness::{Harness, McpTarget, Target};
-use agentfiles_cli::instructions;
+use agentfiles_cli::harness::{ApplyHarness, Harness, McpTarget};
+use agentfiles_cli::instructions::{
+    self, ApplyOptions, PullOptions, RemoveOptions as InstructionsRemoveOptions,
+    SyncOptions as InstructionsSyncOptions,
+};
 use agentfiles_cli::mcp::{self, McpAddSpec};
 use agentfiles_cli::prompt::ConfirmPolicy;
 use agentfiles_cli::skills::{self, RemoveOptions, RemoveScope, SyncOptions};
@@ -40,10 +43,19 @@ enum Command {
         #[command(subcommand)]
         command: SkillsCommand,
     },
-    /// Manage global agent instructions (AGENTS.md / CLAUDE.md / GEMINI.md)
+    /// Manage canonical global agent instructions (~/.agents/AGENTS.md and overrides)
     Instructions {
         #[command(subcommand)]
         command: InstructionsCommand,
+    },
+    /// Translate local canonical ~/.agents/ configuration to target harness(es) offline
+    Apply {
+        /// Limit application to specific harness(es)
+        #[arg(long, value_delimiter = ',')]
+        to: Vec<ApplyHarness>,
+        /// Preview changes without writing files
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -174,24 +186,99 @@ enum SkillsCommand {
 
 #[derive(Subcommand)]
 enum InstructionsCommand {
-    /// Upload a local instructions file (defaults to ~/.agents/AGENTS.md) to the remote library
-    Upload { path: Option<String> },
-    /// Install instructions from the remote library to target harness(es)
-    Add {
-        #[arg(long, required = true, value_delimiter = ',')]
-        to: Vec<Target>,
-    },
-    /// Show remote library instructions status and local harness sync state
+    /// List local and library instructions, sync state, and harness status
     List,
-    /// Remove instructions locally (--from) or from the remote library
-    Remove {
-        /// Remove only from the specified local target(s)
-        #[arg(long, value_delimiter = ',')]
-        from: Vec<Target>,
+    /// Show instructions that differ between local and the remote library
+    Status,
+    /// Show changes between local instructions and the remote library
+    Diff {
+        /// Specific instruction target (AGENTS.md, antigravity, opencode)
+        target: Option<String>,
+        /// Show change summary only without unified diffs
+        #[arg(long)]
+        stat: bool,
+    },
+    /// Push local instruction(s) to the remote library
+    Push {
+        /// Specific instruction target (opens multi-select if omitted)
+        target: Option<String>,
+        /// Push all non-conflicting local changes without multi-select
+        #[arg(long, conflicts_with = "target")]
+        all: bool,
+        /// Preview changes without writing or pushing
+        #[arg(long)]
+        dry_run: bool,
+        /// Overwrite remote changes on conflicted instructions
+        #[arg(long)]
+        force: bool,
         /// Skip confirmation prompts
         #[arg(short, long)]
         yes: bool,
     },
+    /// Pull instruction(s) from the remote library into ~/.agents/
+    Pull {
+        /// Specific instruction target (opens multi-select if omitted)
+        target: Option<String>,
+        /// Pull all non-conflicting remote changes without multi-select
+        #[arg(long, conflicts_with = "target")]
+        all: bool,
+        /// Preview changes without writing locally
+        #[arg(long)]
+        dry_run: bool,
+        /// Overwrite local changes on conflicted instructions
+        #[arg(long)]
+        force: bool,
+        /// Skip confirmation prompts
+        #[arg(short, long)]
+        yes: bool,
+        /// Apply pulled canonical instructions to target harness(es)
+        #[arg(long)]
+        apply: bool,
+        /// Pull instructions for specific harness(es) into ~/.agents/ and apply them (implies --apply)
+        #[arg(long, value_delimiter = ',')]
+        to: Vec<ApplyHarness>,
+    },
+    /// Remove an instruction file locally, from the remote library, or both
+    Remove {
+        /// Specific instruction target (opens selection if omitted)
+        target: Option<String>,
+        /// Remove only the local instruction file
+        #[arg(long, group = "scope")]
+        local: bool,
+        /// Remove only from the remote library
+        #[arg(long, group = "scope")]
+        remote: bool,
+        /// Remove both locally and from the remote library
+        #[arg(long, group = "scope")]
+        both: bool,
+        /// Preview removal without modifying files
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip confirmation prompts
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Apply local canonical ~/.agents/ instructions to target harness(es) offline
+    Apply {
+        /// Limit application to specific harness(es)
+        #[arg(long, value_delimiter = ',')]
+        to: Vec<ApplyHarness>,
+        /// Preview changes without writing files
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+fn resolve_scope_flags(local: bool, remote: bool, both: bool) -> Option<RemoveScope> {
+    if local {
+        Some(RemoveScope::Local)
+    } else if remote {
+        Some(RemoveScope::Remote)
+    } else if both {
+        Some(RemoveScope::Both)
+    } else {
+        None
+    }
 }
 
 fn main() {
@@ -317,43 +404,96 @@ fn run() -> Result<()> {
                 dry_run,
                 yes,
             } => {
-                let scope = if local {
-                    Some(RemoveScope::Local)
-                } else if remote {
-                    Some(RemoveScope::Remote)
-                } else if both {
-                    Some(RemoveScope::Both)
-                } else {
-                    None
-                };
                 let ctx = Context::discover(confirm_policy(yes))?;
                 skills::remove(
                     &ctx,
                     RemoveOptions {
                         skill,
-                        scope,
+                        scope: resolve_scope_flags(local, remote, both),
                         dry_run,
                     },
                 )
             }
         },
         Command::Instructions { command } => match command {
-            InstructionsCommand::Upload { path } => {
-                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
-                instructions::upload(&ctx, path)
-            }
-            InstructionsCommand::Add { to } => {
-                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
-                instructions::add(&ctx, to)
-            }
             InstructionsCommand::List => {
                 let ctx = Context::discover(ConfirmPolicy::Interactive)?;
                 instructions::list(&ctx)
             }
-            InstructionsCommand::Remove { from, yes } => {
+            InstructionsCommand::Status => {
+                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
+                instructions::status(&ctx)
+            }
+            InstructionsCommand::Diff { target, stat } => {
+                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
+                instructions::diff(&ctx, target, stat)
+            }
+            InstructionsCommand::Push {
+                target,
+                all,
+                dry_run,
+                force,
+                yes,
+            } => {
                 let ctx = Context::discover(confirm_policy(yes))?;
-                instructions::remove(&ctx, from)
+                instructions::push(
+                    &ctx,
+                    InstructionsSyncOptions {
+                        target,
+                        all,
+                        dry_run,
+                        force,
+                    },
+                )
+            }
+            InstructionsCommand::Pull {
+                target,
+                all,
+                dry_run,
+                force,
+                yes,
+                apply,
+                to,
+            } => {
+                let ctx = Context::discover(confirm_policy(yes))?;
+                instructions::pull(
+                    &ctx,
+                    PullOptions {
+                        target,
+                        all,
+                        dry_run,
+                        force,
+                        apply,
+                        to,
+                    },
+                )
+            }
+            InstructionsCommand::Remove {
+                target,
+                local,
+                remote,
+                both,
+                dry_run,
+                yes,
+            } => {
+                let ctx = Context::discover(confirm_policy(yes))?;
+                instructions::remove(
+                    &ctx,
+                    InstructionsRemoveOptions {
+                        target,
+                        scope: resolve_scope_flags(local, remote, both),
+                        dry_run,
+                    },
+                )
+            }
+            InstructionsCommand::Apply { to, dry_run } => {
+                let ctx = Context::discover(ConfirmPolicy::Interactive)?;
+                instructions::apply(&ctx, ApplyOptions { to, dry_run })
             }
         },
+        Command::Apply { to, dry_run } => {
+            let ctx = Context::discover(ConfirmPolicy::Interactive)?;
+            instructions::apply(&ctx, ApplyOptions { to, dry_run })
+        }
     }
 }
