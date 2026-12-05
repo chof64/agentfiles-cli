@@ -69,7 +69,7 @@ enum SelfCommand {
     /// Check for a newer release and update the agentfiles binary in place
     Update {
         /// Check for updates without downloading or installing
-        #[arg(long)]
+        #[arg(long, conflicts_with = "force")]
         check: bool,
         /// Reinstall the latest release even if already up to date
         #[arg(long)]

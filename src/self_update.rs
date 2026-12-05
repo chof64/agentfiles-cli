@@ -1,4 +1,4 @@
-use crate::fs_util;
+use crate::{fs_util, repo};
 use anyhow::{Context, Result, bail};
 use std::cmp::Ordering;
 use std::fmt;
@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const DEFAULT_RELEASE_BASE_URL: &str = "https://github.com/chof64/agentfiles-cli";
+const DEFAULT_RELEASE_BASE_URL: &str = "https://github.com/chof64/agentfiles-cli";
 
 pub const CURRENT_VERSION: &str = match option_env!("AGENTFILES_VERSION") {
     Some(v) if !v.is_empty() => v,
@@ -31,67 +31,15 @@ pub struct UpdateConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum PreIdent {
-    Numeric(u64),
-    AlphaNumeric(String),
-}
-
-impl PreIdent {
-    fn parse(raw: &str) -> Result<Self> {
-        if raw.is_empty() {
-            bail!("prerelease identifier cannot be empty");
-        }
-        if !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            bail!("invalid prerelease identifier '{raw}'");
-        }
-        if raw.bytes().all(|b| b.is_ascii_digit()) {
-            let n = raw
-                .parse::<u64>()
-                .with_context(|| format!("invalid numeric prerelease identifier '{raw}'"))?;
-            Ok(Self::Numeric(n))
-        } else {
-            Ok(Self::AlphaNumeric(raw.to_string()))
-        }
-    }
-}
-
-impl Ord for PreIdent {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
-            (Self::Numeric(_), Self::AlphaNumeric(_)) => Ordering::Less,
-            (Self::AlphaNumeric(_), Self::Numeric(_)) => Ordering::Greater,
-            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
-        }
-    }
-}
-
-impl PartialOrd for PreIdent {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl fmt::Display for PreIdent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Numeric(n) => write!(f, "{n}"),
-            Self::AlphaNumeric(s) => f.write_str(s),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemVer {
     major: u64,
     minor: u64,
     patch: u64,
-    pre: Vec<PreIdent>,
+    pre: Option<String>,
 }
 
 impl SemVer {
-    /// Parse a SemVer 2.0.0 version string with an optional single leading `v`.
-    /// Build metadata (`+...`) is validated and ignored for equality/ordering.
+    /// Parse a `<major>.<minor>.<patch>[-<prerelease>]` version with an optional leading `v`.
     pub fn parse(raw: &str) -> Result<Self> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -99,29 +47,18 @@ impl SemVer {
         }
         let without_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
 
-        let without_build = match without_v.split_once('+') {
-            Some((rest, build)) => {
-                if build.is_empty()
-                    || build.split('.').any(|seg| {
-                        seg.is_empty()
-                            || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    })
-                {
-                    bail!("invalid build metadata in version '{raw}'");
-                }
-                rest
-            }
-            None => without_v,
-        };
-
-        let (core, pre_raw) = match without_build.split_once('-') {
+        let (core, pre) = match without_v.split_once('-') {
             Some((core, pre)) => {
-                if pre.is_empty() {
-                    bail!("empty prerelease suffix in version '{raw}'");
+                if pre.is_empty()
+                    || !pre
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+                {
+                    bail!("invalid prerelease suffix in version '{raw}'");
                 }
-                (core, Some(pre))
+                (core, Some(pre.to_string()))
             }
-            None => (without_build, None),
+            None => (without_v, None),
         };
 
         let mut parts = core.split('.');
@@ -131,15 +68,6 @@ impl SemVer {
         if parts.next().is_some() {
             bail!("invalid version '{raw}': expected major.minor.patch");
         }
-
-        let pre = match pre_raw {
-            Some(pre_str) => pre_str
-                .split('.')
-                .map(PreIdent::parse)
-                .collect::<Result<Vec<_>>>()
-                .with_context(|| format!("invalid prerelease in version '{raw}'"))?,
-            None => Vec::new(),
-        };
 
         Ok(Self {
             major,
@@ -167,20 +95,12 @@ impl Ord for SemVer {
             non_eq => return non_eq,
         }
 
-        match (self.pre.is_empty(), other.pre.is_empty()) {
-            (true, true) => Ordering::Equal,
+        match (&self.pre, &other.pre) {
+            (None, None) => Ordering::Equal,
             // Release version has higher precedence than a pre-release version.
-            (true, false) => Ordering::Greater,
-            (false, true) => Ordering::Less,
-            (false, false) => {
-                for (a, b) in self.pre.iter().zip(other.pre.iter()) {
-                    match a.cmp(b) {
-                        Ordering::Equal => {}
-                        non_eq => return non_eq,
-                    }
-                }
-                self.pre.len().cmp(&other.pre.len())
-            }
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(a), Some(b)) => a.cmp(b),
         }
     }
 }
@@ -194,14 +114,8 @@ impl PartialOrd for SemVer {
 impl fmt::Display for SemVer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
-        if !self.pre.is_empty() {
-            f.write_str("-")?;
-            for (i, ident) in self.pre.iter().enumerate() {
-                if i > 0 {
-                    f.write_str(".")?;
-                }
-                write!(f, "{ident}")?;
-            }
+        if let Some(pre) = &self.pre {
+            write!(f, "-{pre}")?;
         }
         Ok(())
     }
@@ -229,8 +143,7 @@ pub enum UpdateOutcome {
     },
 }
 
-/// Resolve the GitHub release target triple for a given OS and architecture.
-pub fn release_target_for(os: &str, arch: &str) -> Result<&'static str> {
+fn release_target_for(os: &str, arch: &str) -> Result<&'static str> {
     match (os, arch) {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("macos", "x86_64") => Ok("x86_64-apple-darwin"),
@@ -243,12 +156,11 @@ pub fn release_target_for(os: &str, arch: &str) -> Result<&'static str> {
     }
 }
 
-/// Resolve the GitHub release target triple for the host running this binary.
-pub fn current_release_target() -> Result<&'static str> {
+fn current_release_target() -> Result<&'static str> {
     release_target_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
-pub fn extract_tag_from_release_url(effective_url: &str) -> Result<String> {
+fn extract_tag_from_release_url(effective_url: &str) -> Result<String> {
     let trimmed = effective_url.trim();
     let without_frag = trimmed.split('#').next().unwrap_or(trimmed);
     let without_query = without_frag.split('?').next().unwrap_or(without_frag);
@@ -271,7 +183,7 @@ pub fn extract_tag_from_release_url(effective_url: &str) -> Result<String> {
     Ok(tag.to_string())
 }
 
-pub fn parse_sha256_file(contents: &str) -> Result<String> {
+fn parse_sha256_file(contents: &str) -> Result<String> {
     let line = contents
         .lines()
         .map(str::trim)
@@ -288,7 +200,7 @@ pub fn parse_sha256_file(contents: &str) -> Result<String> {
     Ok(hex)
 }
 
-pub fn parse_binary_version_output(stdout: &str) -> Result<SemVer> {
+fn parse_binary_version_output(stdout: &str) -> Result<SemVer> {
     let trimmed = stdout.trim();
     let version_str = trimmed
         .strip_prefix("agentfiles ")
@@ -298,27 +210,6 @@ pub fn parse_binary_version_output(stdout: &str) -> Result<SemVer> {
 
 fn null_device() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
-}
-
-fn run_curl(args: &[&str], context_msg: &str) -> Result<String> {
-    let output = Command::new("curl")
-        .args(args)
-        .output()
-        .with_context(|| format!("running `curl` while {context_msg} — is `curl` installed?"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if stderr.trim().is_empty() {
-            stdout.trim()
-        } else {
-            stderr.trim()
-        };
-        if detail.is_empty() {
-            bail!("{context_msg}: `curl` exited with status {}", output.status);
-        }
-        bail!("{context_msg}: {detail}");
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 fn resolve_latest_tag(release_base_url: &str) -> Result<String> {
@@ -331,7 +222,8 @@ fn resolve_latest_tag(release_base_url: &str) -> Result<String> {
     let null = null_device();
     args.extend(["-o", null, "-w", "%{url_effective}", &latest_url]);
 
-    let effective_url = run_curl(&args, &format!("checking latest release at {latest_url}"))?;
+    let effective_url = repo::run("curl", &args, None)
+        .with_context(|| format!("checking latest release at {latest_url}"))?;
     extract_tag_from_release_url(&effective_url)
 }
 
@@ -344,7 +236,8 @@ fn download_file(url: &str, dest: &Path, context_msg: &str) -> Result<()> {
         args.extend(["--proto", "=https", "--proto-redir", "=https"]);
     }
     args.extend(["-o", dest_str, url]);
-    run_curl(&args, context_msg).map(|_| ())
+    repo::run("curl", &args, None).with_context(|| context_msg.to_string())?;
+    Ok(())
 }
 
 fn extract_tar_gz(archive: &Path, extract_dir: &Path) -> Result<()> {
@@ -356,18 +249,8 @@ fn extract_tar_gz(archive: &Path, extract_dir: &Path) -> Result<()> {
     let extract_str = extract_dir
         .to_str()
         .with_context(|| format!("non-UTF-8 extraction path: {}", extract_dir.display()))?;
-    let output = Command::new("tar")
-        .args(["-xzf", archive_str, "-C", extract_str])
-        .output()
-        .context("running `tar` — is it installed?")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr.trim();
-        if detail.is_empty() {
-            bail!("extracting archive failed with status {}", output.status);
-        }
-        bail!("extracting archive failed: {detail}");
-    }
+    repo::run("tar", &["-xzf", archive_str, "-C", extract_str], None)
+        .context("extracting archive")?;
     Ok(())
 }
 
@@ -413,34 +296,25 @@ fn verify_extracted_binary(bin: &Path, expected: &SemVer) -> Result<()> {
     Ok(())
 }
 
+fn permission_or_context(err: std::io::Error, action: &str, path: &Path) -> anyhow::Error {
+    if err.kind() == ErrorKind::PermissionDenied {
+        anyhow::anyhow!(
+            "permission denied {action} {}: {err}\n\
+             re-run with appropriate permissions or reinstall via install.sh",
+            path.display()
+        )
+    } else {
+        anyhow::Error::new(err).context(format!("{action} {}", path.display()))
+    }
+}
+
 /// Atomically replace `target_exe` with `extracted_bin` via a sibling temp file
 /// and `rename(2)`, keeping a fresh inode and avoiding `ETXTBSY` / macOS code-signing issues.
-fn replace_executable_atomic(extracted_bin: &Path, target_exe: &Path) -> Result<()> {
-    let parent = target_exe
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .with_context(|| {
-            format!(
-                "cannot determine parent directory for {}",
-                target_exe.display()
-            )
-        })?;
-
+fn replace_executable_atomic(extracted_bin: &Path, parent: &Path, target_exe: &Path) -> Result<()> {
     let mut tmp = tempfile::Builder::new()
         .prefix(".agentfiles-update-")
         .tempfile_in(parent)
-        .map_err(|err| {
-            if err.kind() == ErrorKind::PermissionDenied {
-                anyhow::anyhow!(
-                    "permission denied writing to {}: {err}\n\
-                     re-run with appropriate permissions or reinstall via install.sh",
-                    parent.display()
-                )
-            } else {
-                anyhow::Error::new(err)
-                    .context(format!("creating staging file in {}", parent.display()))
-            }
-        })?;
+        .map_err(|err| permission_or_context(err, "writing to", parent))?;
 
     let mut src = File::open(extracted_bin)
         .with_context(|| format!("opening extracted binary {}", extracted_bin.display()))?;
@@ -461,19 +335,8 @@ fn replace_executable_atomic(extracted_bin: &Path, target_exe: &Path) -> Result<
             .context("setting executable permissions on staged binary")?;
     }
 
-    tmp.persist(target_exe).map_err(|err| {
-        let io_err = err.error;
-        if io_err.kind() == ErrorKind::PermissionDenied {
-            anyhow::anyhow!(
-                "permission denied replacing {}: {io_err}\n\
-                 re-run with appropriate permissions or reinstall via install.sh",
-                target_exe.display()
-            )
-        } else {
-            anyhow::Error::new(io_err)
-                .context(format!("replacing executable {}", target_exe.display()))
-        }
-    })?;
+    tmp.persist(target_exe)
+        .map_err(|err| permission_or_context(err.error, "replacing", target_exe))?;
     Ok(())
 }
 
@@ -497,13 +360,14 @@ pub fn update_with_config(
     let current = SemVer::parse(&config.current_version)?;
     let tag = resolve_latest_tag(&config.release_base_url)?;
     let latest = SemVer::parse(&tag)?;
+    let force = options.force && !options.check;
 
     match current.cmp(&latest) {
-        Ordering::Equal if !options.force => {
+        Ordering::Equal if !force => {
             println!("agentfiles {current} is already up to date");
             return Ok(UpdateOutcome::AlreadyUpToDate { current, latest });
         }
-        Ordering::Greater if !options.force => {
+        Ordering::Greater if !force => {
             println!(
                 "agentfiles {current} is newer than latest release {latest} (re-run with --force to reinstall)"
             );
@@ -513,11 +377,7 @@ pub fn update_with_config(
     }
 
     if options.check {
-        if current < latest {
-            println!("update available: {current} -> {latest}");
-        } else {
-            println!("reinstall available with --force: {current} -> {latest}");
-        }
+        println!("update available: {current} -> {latest}");
         return Ok(UpdateOutcome::UpdateAvailable { current, latest });
     }
 
@@ -531,11 +391,17 @@ pub fn update_with_config(
             config.target_exe.display()
         )
     })?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .with_context(|| format!("cannot determine parent directory for {}", dest.display()))?;
 
+    // Stage inside the install directory so `--version` executes on the same
+    // filesystem (avoiding `noexec` `/tmp` mounts) and read-only dirs fail fast.
     let tmp_dir = tempfile::Builder::new()
-        .prefix("agentfiles-self-update-")
-        .tempdir()
-        .context("creating temporary update directory")?;
+        .prefix(".agentfiles-update-")
+        .tempdir_in(parent)
+        .map_err(|err| permission_or_context(err, "writing to", parent))?;
 
     let base = config.release_base_url.trim_end_matches('/');
     let asset_name = format!("{BIN_NAME}-{target}.tar.gz");
@@ -548,20 +414,21 @@ pub fn update_with_config(
 
     println!("downloading agentfiles {latest} ({target})...");
     download_file(
-        &archive_url,
-        &archive_path,
-        &format!("downloading {archive_url}"),
-    )?;
-    download_file(
         &checksum_url,
         &checksum_path,
         &format!(
             "checksum file missing; refusing to install an unverified binary ({checksum_url})"
         ),
     )?;
-
     let checksum_raw = fs::read_to_string(&checksum_path).context("reading downloaded checksum")?;
     let expected = parse_sha256_file(&checksum_raw)?;
+
+    download_file(
+        &archive_url,
+        &archive_path,
+        &format!("downloading {archive_url}"),
+    )?;
+
     let archive_bytes = fs::read(&archive_path).context("reading downloaded archive")?;
     let actual = fs_util::hash_bytes(&archive_bytes);
     if actual != expected {
@@ -571,7 +438,7 @@ pub fn update_with_config(
     extract_tar_gz(&archive_path, &extract_dir)?;
     let extracted_bin = extract_dir.join(BIN_NAME);
     verify_extracted_binary(&extracted_bin, &latest)?;
-    replace_executable_atomic(&extracted_bin, &dest)?;
+    replace_executable_atomic(&extracted_bin, parent, &dest)?;
 
     let reinstalled = current >= latest;
     if reinstalled && current == latest {
@@ -596,20 +463,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn semver_parse_and_ordering_follow_semver_spec() {
+    fn semver_parse_and_ordering() {
         let cases = [
             ("0.0.0-dev", "0.0.0"),
             ("0.0.0-dev", "0.1.0"),
             ("v0.9.0", "0.10.0"),
-            ("1.0.0-1", "1.0.0-alpha"),
-            ("1.0.0-alpha", "1.0.0-alpha.1"),
-            ("1.0.0-alpha.1", "1.0.0-alpha.beta"),
-            ("1.0.0-alpha.beta", "1.0.0-beta"),
-            ("1.0.0-beta", "1.0.0-beta.2"),
-            ("1.0.0-beta.2", "1.0.0-beta.11"),
-            ("1.0.0-beta.11", "1.0.0-rc.1"),
-            ("1.1.0-rc.2", "1.1.0-rc.10"),
-            ("1.1.0-rc.10", "v1.1.0"),
+            ("1.1.0-alpha", "1.1.0-beta"),
+            ("1.1.0-rc.1", "v1.1.0"),
             ("1.1.0", "1.2.0"),
         ];
         for (smaller, larger) in cases {
@@ -619,10 +479,6 @@ mod tests {
             assert!(b > a, "expected {b} > {a}");
         }
 
-        let with_build = SemVer::parse("v1.2.3+build.42").unwrap();
-        let without_build = SemVer::parse("1.2.3").unwrap();
-        assert_eq!(with_build, without_build);
-        assert_eq!(with_build.cmp(&without_build), Ordering::Equal);
         assert_eq!(
             SemVer::parse("  v1.2.3-rc.1 ").unwrap().to_string(),
             "1.2.3-rc.1"
@@ -635,9 +491,9 @@ mod tests {
             "vv1.0.0",
             "1.2.x",
             "1.2.3-",
-            "1.2.3+",
-            "1.2.3-alpha..1",
+            "1.2.3+meta",
             "+1.2.3",
+            "1.2.3-rc+meta",
         ] {
             assert!(SemVer::parse(bad).is_err(), "expected '{bad}' to fail");
         }

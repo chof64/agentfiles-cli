@@ -1,6 +1,6 @@
 use agentfiles_cli::fs_util;
 use agentfiles_cli::self_update::{
-    self, SelfUpdateOptions, SemVer, UpdateConfig, UpdateOutcome, update_with_config,
+    SelfUpdateOptions, SemVer, UpdateConfig, UpdateOutcome, update_with_config,
 };
 use std::fs;
 use std::io::{Read, Write};
@@ -310,6 +310,21 @@ fn check_reports_already_up_to_date_without_downloading() {
             latest: SemVer::parse("1.2.0").unwrap(),
         }
     );
+    let forced_check = update_with_config(
+        &cfg,
+        SelfUpdateOptions {
+            check: true,
+            force: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        forced_check,
+        UpdateOutcome::AlreadyUpToDate {
+            current: SemVer::parse("1.2.0").unwrap(),
+            latest: SemVer::parse("1.2.0").unwrap(),
+        }
+    );
     let reqs = server.requests();
     assert!(reqs.iter().all(|(_, p)| !p.contains("/releases/download/")));
 }
@@ -559,6 +574,14 @@ fn missing_checksum_file_refuses_to_install() {
         err.to_string().contains("checksum file missing"),
         "unexpected error: {err:#}"
     );
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|(_, p)| !p.ends_with(".tar.gz")),
+        "tarball should not be downloaded when .sha256 is missing: {:?}",
+        server.requests()
+    );
     assert_eq!(run_stub_version(&exe), "agentfiles 1.0.0");
 }
 
@@ -619,9 +642,59 @@ fn no_published_release_fails_cleanly() {
     assert_eq!(run_stub_version(&exe), "agentfiles 1.0.0");
 }
 
+#[cfg(unix)]
+#[test]
+fn read_only_install_dir_fails_before_downloading() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreWritable<'a>(&'a Path);
+    impl Drop for RestoreWritable<'_> {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ro_dir = tmp.path().join("ro-bin");
+    fs::create_dir_all(&ro_dir).unwrap();
+    let exe = ro_dir.join("agentfiles");
+    write_stub_binary(&exe, Some("agentfiles 1.0.0"));
+
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = RestoreWritable(&ro_dir);
+    if tempfile::NamedTempFile::new_in(&ro_dir).is_ok() {
+        // Running as a user (e.g. root) that bypasses 0555 directory permissions.
+        return;
+    }
+
+    let server = MockReleaseServer::start(default_spec("v1.2.0", Some("agentfiles 1.2.0")));
+    let err = update_with_config(
+        &make_config(&server, "1.0.0", exe.clone()),
+        SelfUpdateOptions::default(),
+    )
+    .unwrap_err();
+
+    assert!(
+        err.to_string()
+            .to_ascii_lowercase()
+            .contains("permission denied"),
+        "unexpected error: {err:#}"
+    );
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|(_, p)| !p.contains("/releases/download/")),
+        "unexpected download when install dir is read-only: {:?}",
+        server.requests()
+    );
+    assert_eq!(run_stub_version(&exe), "agentfiles 1.0.0");
+}
+
 #[test]
 fn cli_exposes_self_update_subcommand_and_flags() {
-    let out = Command::new(env!("CARGO_BIN_EXE_agentfiles"))
+    let bin = env!("CARGO_BIN_EXE_agentfiles");
+    let out = Command::new(bin)
         .args(["self", "update", "--help"])
         .output()
         .unwrap();
@@ -630,5 +703,12 @@ fn cli_exposes_self_update_subcommand_and_flags() {
     assert!(stdout.contains("--check"), "missing --check in: {stdout}");
     assert!(stdout.contains("--force"), "missing --force in: {stdout}");
 
-    assert!(self_update::current_release_target().is_ok());
+    let conflict = Command::new(bin)
+        .args(["self", "update", "--check", "--force"])
+        .output()
+        .unwrap();
+    assert!(
+        !conflict.status.success(),
+        "--check --force should be rejected by CLI"
+    );
 }
