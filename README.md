@@ -13,7 +13,7 @@ Sync **MCPs**, **skills**, and **instructions** across AI agent harnesses (`anti
 curl -fsSL https://raw.githubusercontent.com/chof64/agentfiles-cli/main/install.sh | sh
 ```
 
-Installs the latest release to `~/.local/bin/agentfiles`; re-run to upgrade. Uninstall with:
+Installs the latest release to `~/.local/bin/agentfiles`. Upgrade anytime with `agentfiles self update` (or re-run the installer). Uninstall with:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/chof64/agentfiles-cli/main/install.sh | sh -s -- --uninstall
@@ -83,6 +83,7 @@ agentfiles apply [--to antigravity,opencode] [--dry-run]
 | `instructions pull [target] [--all] [--apply] [--to ...] [--dry-run] [--force] [-y]` | Pull library instruction(s) into `~/.agents/` (with `$HOME` rendering); `--to <harnesses>` pulls relevant instructions and applies them to those harness(es). |
 | `instructions remove [target] [--local\|--remote\|--both] [--dry-run] [-y]` | Remove an instruction file locally, from the remote library, or both. |
 | `instructions apply [--to ...] [--dry-run]` / `apply` | Offline translation of `~/.agents/AGENTS.md` (or `overrides/<harness>/AGENTS.md`) to `antigravity` and `opencode`. |
+| `self update [--check] [--force]` | Check for a newer GitHub release and atomically update the `agentfiles` binary in place. |
 
 ## Harness Paths
 
