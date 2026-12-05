@@ -1,6 +1,7 @@
 use crate::prompt::{ConfirmPolicy, Selector};
 use anyhow::{Result, bail};
 use similar::TextDiff;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncStatus {
@@ -224,6 +225,180 @@ pub fn resolve_remove_scope(
             (false, false) => Ok(None),
         },
     }
+}
+
+pub fn conflict_reason(
+    direction: SyncDirection,
+    status: SyncStatus,
+    has_local_content: bool,
+    local_path_exists: bool,
+    missing_local_reason: &'static str,
+) -> Option<&'static str> {
+    match direction {
+        SyncDirection::Push => matches!(
+            status,
+            SyncStatus::RemoteAhead
+                | SyncStatus::Diverged
+                | SyncStatus::Differs
+                | SyncStatus::RemoteDeleted
+        )
+        .then(|| status.label()),
+        SyncDirection::Pull => {
+            if !has_local_content && local_path_exists {
+                Some(missing_local_reason)
+            } else if matches!(
+                status,
+                SyncStatus::LocalAhead | SyncStatus::Diverged | SyncStatus::Differs
+            ) {
+                Some(status.label())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+pub fn seed_baselines<'a>(
+    baselines: &mut BTreeMap<String, String>,
+    items: impl IntoIterator<Item = (&'a str, SyncStatus, Option<&'a str>)>,
+) -> bool {
+    let mut changed = false;
+    for (key, status, hash_opt) in items {
+        if status == SyncStatus::Synced
+            && let Some(hash) = hash_opt
+            && baselines.get(key).map(String::as_str) != Some(hash)
+        {
+            baselines.insert(key.to_string(), hash.to_string());
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub fn guard_conflicts(
+    direction: SyncDirection,
+    diff_cmd: &str,
+    blocked: &[String],
+    force: bool,
+) -> Result<()> {
+    if force || blocked.is_empty() {
+        return Ok(());
+    }
+    let (verb, target) = match direction {
+        SyncDirection::Push => ("push over remote changes", "remote"),
+        SyncDirection::Pull => ("pull over local changes", "local"),
+    };
+    bail!(
+        "refusing to {verb} for {}; inspect with `{diff_cmd}` or re-run with --force to overwrite {target}",
+        blocked.join(", ")
+    );
+}
+
+pub struct SelectLabels<'a> {
+    pub singular: &'a str,
+    pub plural: &'a str,
+    pub diff_cmd: &'a str,
+    pub remote_slug: &'a str,
+}
+
+pub struct MultiSelectOutcome<T> {
+    pub selected: Vec<T>,
+    pub cancelled: bool,
+}
+
+pub fn select_many<T>(
+    direction: SyncDirection,
+    labels: &SelectLabels<'_>,
+    changed: Vec<T>,
+    all: bool,
+    force: bool,
+    selector: &dyn Selector,
+    describe: impl Fn(&T) -> (String, SyncStatus, Option<&'static str>),
+) -> Result<MultiSelectOutcome<T>> {
+    let (verb, scope_label) = match direction {
+        SyncDirection::Push => ("push", "local"),
+        SyncDirection::Pull => ("pull", "library"),
+    };
+
+    if all {
+        let mut selected = Vec::new();
+        let mut skipped = Vec::new();
+        for item in changed {
+            let (name, _status, reason) = describe(&item);
+            if let Some(reason) = reason
+                && !force
+            {
+                skipped.push(format!("{name} ({reason})"));
+            } else {
+                selected.push(item);
+            }
+        }
+        if !skipped.is_empty() {
+            eprintln!(
+                "warning: skipped conflicted {}(s): {} (inspect with `{}` or pass --force)",
+                labels.singular,
+                skipped.join(", "),
+                labels.diff_cmd,
+            );
+        }
+        if selected.is_empty() {
+            if skipped.is_empty() {
+                println!(
+                    "nothing to {verb} (all {scope_label} {} synced with {})",
+                    labels.plural, labels.remote_slug
+                );
+            } else {
+                println!(
+                    "nothing to {verb} (all changed {} were skipped due to conflicts)",
+                    labels.plural
+                );
+            }
+        }
+        return Ok(MultiSelectOutcome {
+            selected,
+            cancelled: false,
+        });
+    }
+
+    if changed.is_empty() {
+        println!(
+            "nothing to {verb} (all {scope_label} {} synced with {})",
+            labels.plural, labels.remote_slug
+        );
+        return Ok(MultiSelectOutcome {
+            selected: Vec::new(),
+            cancelled: false,
+        });
+    }
+
+    let items: Vec<String> = changed
+        .iter()
+        .map(|item| {
+            let (name, status, _) = describe(item);
+            format!("{name}  [{}]", status.label())
+        })
+        .collect();
+    let prompt_msg = format!("Select {} to {verb}", labels.plural);
+    let indices = selector.multi_select(&prompt_msg, &items)?;
+    if indices.is_empty() {
+        println!("cancelled");
+        return Ok(MultiSelectOutcome {
+            selected: Vec::new(),
+            cancelled: true,
+        });
+    }
+
+    let wanted: BTreeSet<usize> = indices.into_iter().collect();
+    let selected = changed
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| wanted.contains(i))
+        .map(|(_, item)| item)
+        .collect();
+    Ok(MultiSelectOutcome {
+        selected,
+        cancelled: false,
+    })
 }
 
 #[cfg(test)]

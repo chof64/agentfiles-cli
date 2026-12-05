@@ -55,7 +55,8 @@ agentfiles instructions list
 agentfiles instructions status
 agentfiles instructions diff [target] [--stat]
 agentfiles instructions push [target] [--all] [--dry-run] [--force] [-y]
-agentfiles instructions pull [target] [--all] [--apply] [--to antigravity,opencode] [--dry-run] [--force] [-y]
+agentfiles instructions pull --to opencode[,antigravity] [--dry-run] [--force] [-y]
+agentfiles instructions pull [target] [--all] [--apply] [--dry-run] [--force] [-y]
 agentfiles instructions remove [target] [--local|--remote|--both] [--dry-run] [-y]
 agentfiles apply [--to antigravity,opencode] [--dry-run]
 ```
@@ -79,7 +80,7 @@ agentfiles apply [--to antigravity,opencode] [--dry-run]
 | `instructions status` | Show canonical instructions that differ between local and the remote library, plus out-of-date harness targets. |
 | `instructions diff [target] [--stat]` | Show changes and unified diffs (normalized to `{{HOME}}`) between local and library instructions. |
 | `instructions push [target] [--all] [--dry-run] [--force] [-y]` | Push local instruction(s) (with `{{HOME}}` reverse-rendering) to the remote library; opens multi-select if omitted. |
-| `instructions pull [target] [--all] [--apply] [--to ...] [--dry-run] [--force] [-y]` | Pull library instruction(s) into `~/.agents/` (with `$HOME` rendering) and optionally apply to harnesses. |
+| `instructions pull [target] [--all] [--apply] [--to ...] [--dry-run] [--force] [-y]` | Pull library instruction(s) into `~/.agents/` (with `$HOME` rendering); `--to <harnesses>` pulls relevant instructions and applies them to those harness(es). |
 | `instructions remove [target] [--local\|--remote\|--both] [--dry-run] [-y]` | Remove an instruction file locally, from the remote library, or both. |
 | `instructions apply [--to ...] [--dry-run]` / `apply` | Offline translation of `~/.agents/AGENTS.md` (or `overrides/<harness>/AGENTS.md`) to `antigravity` and `opencode`. |
 
@@ -89,12 +90,13 @@ agentfiles apply [--to antigravity,opencode] [--dry-run]
 |---|---|---|---|
 | `standard` | — | `~/.agents/skills/` | `~/.agents/AGENTS.md` |
 | `antigravity` | `~/.gemini/config/mcp_config.json` | `~/.agents/skills/` | `~/.gemini/AGENTS.md` |
-| `codex` | `~/.codex/config.toml` | `~/.agents/skills/` | `~/.codex/AGENTS.md` |
-| `gemini` | `~/.gemini/settings.json` | `~/.agents/skills/` | `~/.gemini/GEMINI.md` |
+| `codex` | `~/.codex/config.toml` | `~/.agents/skills/` | — |
+| `gemini` | `~/.gemini/settings.json` | `~/.agents/skills/` | — |
 | `opencode` | `~/.config/opencode/opencode.json` | `~/.agents/skills/` | `~/.config/opencode/AGENTS.md` |
-| `claude` | `~/.claude.json` | — | `~/.claude/CLAUDE.md` |
+| `claude` | `~/.claude.json` | — | — |
 
 `agentfiles skills` syncs `~/.agents/skills/` only (per-harness skill directories like `~/.claude/skills/` are not managed).
+`agentfiles instructions` and `agentfiles apply` manage `~/.agents/AGENTS.md` (+ `overrides/{antigravity,opencode}/AGENTS.md`) and translate to `antigravity` and `opencode` only.
 
 ## Build
 

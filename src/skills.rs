@@ -4,7 +4,7 @@ use crate::fs_util;
 use crate::harness::Harness;
 use crate::prompt::{self, DialoguerSelector, Selector};
 use crate::repo::{self, EphemeralRepo};
-use crate::sync::{self, ChangeKind, SyncDirection};
+use crate::sync::{self, ChangeKind, SelectLabels, SyncDirection};
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -464,43 +464,23 @@ fn print_skill_table(entries: &[SkillEntry]) {
     }
 }
 
-fn conflict_reason(direction: SyncDirection, entry: &SkillEntry) -> Option<&'static str> {
-    match direction {
-        SyncDirection::Push => matches!(
-            entry.status,
-            SkillStatus::RemoteAhead
-                | SkillStatus::Diverged
-                | SkillStatus::Differs
-                | SkillStatus::RemoteDeleted
-        )
-        .then(|| entry.status.label()),
-        SyncDirection::Pull => {
-            if entry.local_files.is_none() && fs_util::path_exists_or_symlink(&entry.local_dir) {
-                Some("local path exists without SKILL.md")
-            } else if matches!(
-                entry.status,
-                SkillStatus::LocalAhead | SkillStatus::Diverged | SkillStatus::Differs
-            ) {
-                Some(entry.status.label())
-            } else {
-                None
-            }
-        }
-    }
+fn skill_conflict_reason(direction: SyncDirection, entry: &SkillEntry) -> Option<&'static str> {
+    sync::conflict_reason(
+        direction,
+        entry.status,
+        entry.local_files.is_some(),
+        fs_util::path_exists_or_symlink(&entry.local_dir),
+        "local path exists without SKILL.md",
+    )
 }
 
 fn seed_synced_baselines(state: &mut SyncState, entries: &[SkillEntry]) -> bool {
-    let mut changed = false;
-    for entry in entries {
-        if entry.status == SkillStatus::Synced
-            && let Some(hash) = &entry.local_hash
-            && state.skills.get(&entry.name) != Some(hash)
-        {
-            state.skills.insert(entry.name.clone(), hash.clone());
-            changed = true;
-        }
-    }
-    changed
+    sync::seed_baselines(
+        &mut state.skills,
+        entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.status, e.local_hash.as_deref())),
+    )
 }
 
 fn select_sync_targets(
@@ -568,62 +548,28 @@ fn select_sync_targets(
         })
         .collect();
 
-    let (verb, scope_label, prompt_msg) = match direction {
-        SyncDirection::Push => ("push", "local", "Select skills to push"),
-        SyncDirection::Pull => ("pull", "library", "Select skills to pull"),
+    let labels = SelectLabels {
+        singular: "skill",
+        plural: "skills",
+        diff_cmd: "agentfiles skills diff",
+        remote_slug,
     };
-
-    if opts.all {
-        let mut selected = Vec::new();
-        let mut skipped = Vec::new();
-        for entry in changed {
-            if let Some(reason) = conflict_reason(direction, &entry)
-                && !opts.force
-            {
-                skipped.push(format!("{} ({reason})", entry.name));
-            } else {
-                selected.push(entry);
-            }
-        }
-        if !skipped.is_empty() {
-            eprintln!(
-                "warning: skipped conflicted skill(s): {} (inspect with `agentfiles skills diff` or pass --force)",
-                skipped.join(", ")
-            );
-        }
-        if selected.is_empty() {
-            if skipped.is_empty() {
-                println!("nothing to {verb} (all {scope_label} skills synced with {remote_slug})");
-            } else {
-                println!("nothing to {verb} (all changed skills were skipped due to conflicts)");
-            }
-        }
-        return Ok((selected, seeded));
-    }
-
-    if changed.is_empty() {
-        println!("nothing to {verb} (all {scope_label} skills synced with {remote_slug})");
-        return Ok((Vec::new(), seeded));
-    }
-
-    let labels: Vec<String> = changed
-        .iter()
-        .map(|e| format!("{}  [{}]", e.name, e.status.label()))
-        .collect();
-    let indices = selector.multi_select(prompt_msg, &labels)?;
-    if indices.is_empty() {
-        println!("cancelled");
-        return Ok((Vec::new(), seeded));
-    }
-
-    let wanted: BTreeSet<usize> = indices.into_iter().collect();
-    let selected = changed
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| wanted.contains(i))
-        .map(|(_, e)| e)
-        .collect();
-    Ok((selected, seeded))
+    let outcome = sync::select_many(
+        direction,
+        &labels,
+        changed,
+        opts.all,
+        opts.force,
+        selector,
+        |entry| {
+            (
+                entry.name.clone(),
+                entry.status,
+                skill_conflict_reason(direction, entry),
+            )
+        },
+    )?;
+    Ok((outcome.selected, seeded))
 }
 
 fn guard_sync_conflicts(
@@ -631,26 +577,14 @@ fn guard_sync_conflicts(
     selected: &[SkillEntry],
     force: bool,
 ) -> Result<()> {
-    if force {
-        return Ok(());
-    }
     let blocked: Vec<String> = selected
         .iter()
         .filter_map(|entry| {
-            conflict_reason(direction, entry).map(|reason| format!("{} ({reason})", entry.name))
+            skill_conflict_reason(direction, entry)
+                .map(|reason| format!("{} ({reason})", entry.name))
         })
         .collect();
-    if !blocked.is_empty() {
-        let (verb, target) = match direction {
-            SyncDirection::Push => ("push over remote changes", "remote"),
-            SyncDirection::Pull => ("pull over local changes", "local"),
-        };
-        bail!(
-            "refusing to {verb} for {}; inspect with `agentfiles skills diff <name>` or re-run with --force to overwrite {target}",
-            blocked.join(", ")
-        );
-    }
-    Ok(())
+    sync::guard_conflicts(direction, "agentfiles skills diff <name>", &blocked, force)
 }
 
 fn inspect_all_skills(

@@ -39,16 +39,6 @@ impl Harness {
         home.join(".agents/AGENTS.md")
     }
 
-    pub fn instructions_path(self, home: &Path) -> PathBuf {
-        match self {
-            Harness::Antigravity => home.join(".gemini/AGENTS.md"),
-            Harness::Claude => home.join(".claude/CLAUDE.md"),
-            Harness::Codex => home.join(".codex/AGENTS.md"),
-            Harness::Gemini => home.join(".gemini/GEMINI.md"),
-            Harness::Opencode => home.join(".config/opencode/AGENTS.md"),
-        }
-    }
-
     pub fn mcp_config_path(self, home: &Path) -> PathBuf {
         match self {
             Harness::Antigravity => home.join(".gemini/config/mcp_config.json"),
@@ -132,8 +122,8 @@ impl ApplyHarness {
 
     pub fn instructions_path(self, home: &Path) -> PathBuf {
         match self {
-            ApplyHarness::Antigravity => Harness::Antigravity.instructions_path(home),
-            ApplyHarness::Opencode => Harness::Opencode.instructions_path(home),
+            ApplyHarness::Antigravity => home.join(".gemini/AGENTS.md"),
+            ApplyHarness::Opencode => home.join(".config/opencode/AGENTS.md"),
         }
     }
 
@@ -149,12 +139,6 @@ impl ApplyHarness {
     }
 }
 
-impl fmt::Display for ApplyHarness {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 pub fn resolve_apply_harnesses(targets: &[ApplyHarness]) -> Vec<ApplyHarness> {
     if targets.is_empty() {
         return ApplyHarness::ALL.to_vec();
@@ -167,32 +151,23 @@ pub fn resolve_apply_harnesses(targets: &[ApplyHarness]) -> Vec<ApplyHarness> {
 mod tests {
     use super::*;
 
-    fn assert_standard_harness_paths(harness: Harness, mcp_rel: &str, instructions_rel: &str) {
+    fn assert_standard_harness_paths(harness: Harness, mcp_rel: &str) {
         let home = Path::new("/tmp/test-home");
         assert_eq!(harness.mcp_config_path(home), home.join(mcp_rel));
         assert_eq!(
             Harness::standard_skills_dir(home),
             home.join(".agents/skills")
         );
-        assert_eq!(harness.instructions_path(home), home.join(instructions_rel));
     }
 
     #[test]
     fn antigravity_paths_match_validated_locations() {
-        assert_standard_harness_paths(
-            Harness::Antigravity,
-            ".gemini/config/mcp_config.json",
-            ".gemini/AGENTS.md",
-        );
+        assert_standard_harness_paths(Harness::Antigravity, ".gemini/config/mcp_config.json");
     }
 
     #[test]
     fn opencode_paths_match_validated_locations() {
-        assert_standard_harness_paths(
-            Harness::Opencode,
-            ".config/opencode/opencode.json",
-            ".config/opencode/AGENTS.md",
-        );
+        assert_standard_harness_paths(Harness::Opencode, ".config/opencode/opencode.json");
     }
 
     #[test]

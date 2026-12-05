@@ -102,7 +102,7 @@ Replaced the old `skill` command and removed `--to` / `add` (since `antigravity`
 
 Implemented across `src/instructions.rs`, `src/sync.rs`, `src/harness.rs` (`ApplyHarness`), `src/config.rs`, `src/fs_util.rs`, `src/main.rs`, and verified in `tests/instructions.rs`.
 
-- **Commands:** `agentfiles instructions list|status|diff|push|pull|remove|apply` and top-level `agentfiles apply [--to antigravity,opencode] [--dry-run]`, plus `instructions pull --apply [--to ...]`.
+- **Commands:** `agentfiles instructions list|status|diff|push|pull|remove|apply` and top-level `agentfiles apply [--to antigravity,opencode] [--dry-run]`, plus `instructions pull --to <harnesses>` (pulls relevant canonical files into `~/.agents/` and applies them to those harness(es), supporting comma-separated targets) and `instructions pull --apply [--to ...]`.
 - **Canonical paths & overrides:** Syncs `~/.agents/AGENTS.md` and optional per-harness whole-file replacements `~/.agents/overrides/{antigravity,opencode}/AGENTS.md` with `{{HOME}}` reverse-rendering/rendering and `state.json` (`instructions`) 3-way hash baselines.
 - **Offline translation:** `apply` writes effective rendered instructions atomically to `~/.gemini/AGENTS.md` (`antigravity`) and `~/.config/opencode/AGENTS.md` (`opencode`), replacing pre-existing symlinks without mutating targets.
 - **Legacy migration:** Emits a stderr migration note when a remote still contains `instructions/AGENTS.md` without `AGENTS.md`.

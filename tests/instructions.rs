@@ -1168,7 +1168,8 @@ fn remove_supports_single_select_scope_picker_flags_and_failure_atomicity() {
     .unwrap();
     assert!(!env.home2.join(".agents/overrides").exists());
 
-    // Symlink warning when removing base AGENTS.md locally while a harness symlinks to it.
+    // ConfirmPolicy::AlwaysNo cancels local removal of base AGENTS.md even when symlinked
+    // (harnesses_symlinking_to detection itself is covered by unit tests in src/instructions.rs).
     #[cfg(unix)]
     {
         let ag_dst = ApplyHarness::Antigravity.instructions_path(&env.home2);
@@ -1381,6 +1382,277 @@ fn legacy_remote_instructions_path_emits_migration_note() {
         assert!(
             stderr.contains("instructions/AGENTS.md"),
             "{subcmd} stderr: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn pull_to_harnesses_syncs_canonical_dir_applies_and_supports_repull() {
+    let env = TestEnv::new();
+    let ctx1 = env.ctx1(ConfirmPolicy::AlwaysYes);
+
+    // On an empty remote (no AGENTS.md or overrides/opencode/AGENTS.md), `pull --to opencode` fails cleanly.
+    let empty_pull = env.run_bin(
+        &env.home2,
+        &["instructions", "pull", "--to", "opencode", "--yes"],
+    );
+    assert!(!empty_pull.status.success());
+
+    // Machine 1 pushes base + both overrides.
+    TestEnv::write_base(&env.home, &format!("base-v1@{}\n", env.home.display()));
+    TestEnv::write_override(
+        &env.home,
+        ApplyHarness::Opencode,
+        &format!("oc-v1@{}\n", env.home.display()),
+    );
+    TestEnv::write_override(
+        &env.home,
+        ApplyHarness::Antigravity,
+        &format!("ag-v1@{}\n", env.home.display()),
+    );
+    instructions::push(
+        &ctx1,
+        SyncOptions {
+            all: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Dry-run `pull --to opencode` previews both pull and apply without writing files.
+    let dry_to = env.run_bin(
+        &env.home2,
+        &["instructions", "pull", "--to", "opencode", "--dry-run"],
+    );
+    assert!(dry_to.status.success(), "{dry_to:?}");
+    let dry_to_out = String::from_utf8_lossy(&dry_to.stdout);
+    assert!(dry_to_out.contains("dry-run: would pull"), "{dry_to_out}");
+    assert!(dry_to_out.contains("AGENTS.md"), "{dry_to_out}");
+    assert!(
+        dry_to_out.contains("overrides/opencode/AGENTS.md"),
+        "{dry_to_out}"
+    );
+    assert!(
+        dry_to_out.contains("dry-run: would apply overrides/opencode/AGENTS.md"),
+        "{dry_to_out}"
+    );
+    assert!(!Harness::standard_instructions_path(&env.home2).exists());
+    assert!(
+        !ApplyHarness::Opencode
+            .instructions_path(&env.home2)
+            .exists()
+    );
+
+    // `pull --to opencode --yes` pulls base + opencode override into ~/.agents/, skips antigravity override,
+    // updates state.json, and applies to ~/.config/opencode/AGENTS.md only.
+    let pull_oc = env.run_bin(
+        &env.home2,
+        &["instructions", "pull", "--to", "opencode", "--yes"],
+    );
+    assert!(pull_oc.status.success(), "{pull_oc:?}");
+    assert_eq!(
+        std::fs::read_to_string(Harness::standard_instructions_path(&env.home2)).unwrap(),
+        format!("base-v1@{}\n", env.home2.display())
+    );
+    assert_eq!(
+        std::fs::read_to_string(ApplyHarness::Opencode.instructions_override_path(&env.home2))
+            .unwrap(),
+        format!("oc-v1@{}\n", env.home2.display())
+    );
+    assert!(
+        !ApplyHarness::Antigravity
+            .instructions_override_path(&env.home2)
+            .exists()
+    );
+    let state2 = TestEnv::read_state(&env.home2);
+    assert!(state2.instructions.contains_key("AGENTS.md"));
+    assert!(
+        state2
+            .instructions
+            .contains_key("overrides/opencode/AGENTS.md")
+    );
+    assert!(
+        !state2
+            .instructions
+            .contains_key("overrides/antigravity/AGENTS.md")
+    );
+    assert_eq!(
+        std::fs::read_to_string(ApplyHarness::Opencode.instructions_path(&env.home2)).unwrap(),
+        format!("oc-v1@{}\n", env.home2.display())
+    );
+    assert!(
+        !ApplyHarness::Antigravity
+            .instructions_path(&env.home2)
+            .exists()
+    );
+
+    // When ~/.agents/ is already synced but ~/.config/opencode/AGENTS.md drifted, `pull --to opencode` still re-applies.
+    std::fs::write(
+        ApplyHarness::Opencode.instructions_path(&env.home2),
+        "drifted\n",
+    )
+    .unwrap();
+    let repull_synced = env.run_bin(
+        &env.home2,
+        &["instructions", "pull", "--to", "opencode", "--yes"],
+    );
+    assert!(repull_synced.status.success(), "{repull_synced:?}");
+    assert_eq!(
+        std::fs::read_to_string(ApplyHarness::Opencode.instructions_path(&env.home2)).unwrap(),
+        format!("oc-v1@{}\n", env.home2.display())
+    );
+
+    // Local unpushed edit on machine 2 blocks `pull --to opencode` without `--force`, and succeeds with `--force`.
+    TestEnv::write_base(&env.home2, "local-unpushed\n");
+    let conflict_pull = env.run_bin(
+        &env.home2,
+        &["instructions", "pull", "--to", "opencode", "--yes"],
+    );
+    assert!(!conflict_pull.status.success());
+    assert_eq!(
+        std::fs::read_to_string(Harness::standard_instructions_path(&env.home2)).unwrap(),
+        "local-unpushed\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ApplyHarness::Opencode.instructions_path(&env.home2)).unwrap(),
+        format!("oc-v1@{}\n", env.home2.display())
+    );
+
+    let force_pull = env.run_bin(
+        &env.home2,
+        &[
+            "instructions",
+            "pull",
+            "--to",
+            "opencode",
+            "--force",
+            "--yes",
+        ],
+    );
+    assert!(force_pull.status.success(), "{force_pull:?}");
+    assert_eq!(
+        std::fs::read_to_string(Harness::standard_instructions_path(&env.home2)).unwrap(),
+        format!("base-v1@{}\n", env.home2.display())
+    );
+
+    // Machine 2 edits local opencode override, pushes, then machine 1 updates and pushes;
+    // machine 2 re-pulls with comma-separated `--to opencode,antigravity --yes`.
+    TestEnv::write_override(&env.home2, ApplyHarness::Opencode, "oc-from-m2\n");
+    let push_m2 = env.run_bin(&env.home2, &["instructions", "push", "opencode", "--yes"]);
+    assert!(push_m2.status.success(), "{push_m2:?}");
+
+    TestEnv::write_override(&env.home, ApplyHarness::Antigravity, "ag-v2\n");
+    TestEnv::write_override(&env.home, ApplyHarness::Opencode, "oc-v2\n");
+    instructions::push(
+        &ctx1,
+        SyncOptions {
+            all: true,
+            force: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let repull_both = env.run_bin(
+        &env.home2,
+        &[
+            "instructions",
+            "pull",
+            "--to",
+            "opencode,antigravity",
+            "--yes",
+        ],
+    );
+    assert!(repull_both.status.success(), "{repull_both:?}");
+    assert_eq!(
+        std::fs::read_to_string(ApplyHarness::Opencode.instructions_override_path(&env.home2))
+            .unwrap(),
+        "oc-v2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ApplyHarness::Antigravity.instructions_override_path(&env.home2))
+            .unwrap(),
+        "ag-v2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ApplyHarness::Opencode.instructions_path(&env.home2)).unwrap(),
+        "oc-v2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ApplyHarness::Antigravity.instructions_path(&env.home2)).unwrap(),
+        "ag-v2\n"
+    );
+}
+
+#[test]
+fn apply_rejects_broken_override_and_validates_all_destinations_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1a. Broken override symlink must fail instead of falling back to base AGENTS.md.
+    #[cfg(unix)]
+    {
+        let home = tmp.path().join("broken_symlink_home");
+        TestEnv::write_base(&home, "generic base\n");
+        let oc_override = ApplyHarness::Opencode.instructions_override_path(&home);
+        std::fs::create_dir_all(oc_override.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(home.join("missing-target.md"), &oc_override).unwrap();
+
+        let oc_dst = ApplyHarness::Opencode.instructions_path(&home);
+        std::fs::create_dir_all(oc_dst.parent().unwrap()).unwrap();
+        std::fs::write(&oc_dst, "keep existing opencode\n").unwrap();
+
+        let err = instructions::apply(
+            &TestEnv::ctx_for(&home, ConfirmPolicy::AlwaysYes),
+            ApplyOptions::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("broken symlink"), "{err:#}");
+        assert_eq!(
+            std::fs::read_to_string(&oc_dst).unwrap(),
+            "keep existing opencode\n"
+        );
+        assert!(
+            !ApplyHarness::Antigravity.instructions_path(&home).exists(),
+            "validation failure must prevent partial writes to other harnesses"
+        );
+    }
+
+    // 1b. Directory at override path must also fail instead of falling back to base AGENTS.md.
+    {
+        let home = tmp.path().join("dir_override_home");
+        TestEnv::write_base(&home, "generic base\n");
+        let oc_override = ApplyHarness::Opencode.instructions_override_path(&home);
+        std::fs::create_dir_all(&oc_override).unwrap();
+
+        let err = instructions::apply(
+            &TestEnv::ctx_for(&home, ConfirmPolicy::AlwaysYes),
+            ApplyOptions::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("regular file"), "{err:#}");
+        assert!(
+            !ApplyHarness::Antigravity.instructions_path(&home).exists(),
+            "validation failure must prevent partial writes to other harnesses"
+        );
+    }
+
+    // 2. Two-pass apply: writable antigravity dst must NOT be written when opencode dst is a directory.
+    {
+        let home = tmp.path().join("two_pass_home");
+        TestEnv::write_base(&home, "base rules\n");
+        let ag_dst = ApplyHarness::Antigravity.instructions_path(&home);
+        let oc_dst = ApplyHarness::Opencode.instructions_path(&home);
+        std::fs::create_dir_all(&oc_dst).unwrap();
+
+        let err = instructions::apply(
+            &TestEnv::ctx_for(&home, ConfirmPolicy::AlwaysYes),
+            ApplyOptions::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("directory"), "{err:#}");
+        assert!(
+            !ag_dst.exists(),
+            "antigravity must not be written when opencode destination validation fails"
         );
     }
 }

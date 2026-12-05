@@ -234,8 +234,8 @@ enum InstructionsCommand {
         /// Apply pulled canonical instructions to target harness(es)
         #[arg(long)]
         apply: bool,
-        /// Limit --apply to specific harness(es)
-        #[arg(long, value_delimiter = ',', requires = "apply")]
+        /// Pull instructions for specific harness(es) into ~/.agents/ and apply them (implies --apply)
+        #[arg(long, value_delimiter = ',')]
         to: Vec<ApplyHarness>,
     },
     /// Remove an instruction file locally, from the remote library, or both

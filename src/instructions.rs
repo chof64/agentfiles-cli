@@ -5,9 +5,9 @@ use crate::harness::{ApplyHarness, Harness, resolve_apply_harnesses};
 use crate::prompt::{self, DialoguerSelector, Selector};
 use crate::render::Renderer;
 use crate::repo::{self, EphemeralRepo};
-use crate::sync::{self, ChangeKind, SyncDirection};
+use crate::sync::{self, ChangeKind, SelectLabels, SyncDirection};
 use anyhow::{Context as _, Result, bail};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -134,6 +134,15 @@ impl InstructionEntry {
     }
 }
 
+struct SyncQuery<'a> {
+    direction: SyncDirection,
+    remote_slug: &'a str,
+    target: Option<&'a str>,
+    all: bool,
+    dry_run: bool,
+    force: bool,
+}
+
 struct SelectionOutcome {
     selected: Vec<InstructionEntry>,
     seeded: bool,
@@ -254,16 +263,18 @@ pub fn push_with_selector(ctx: &Context, opts: SyncOptions, selector: &dyn Selec
     let renderer = ctx.renderer();
 
     let outcome = select_sync_targets(
-        SyncDirection::Push,
-        &local.remote,
         &ctx.home,
         &repo.dir,
         &renderer,
         &mut state,
-        opts.target.as_deref(),
-        opts.all,
-        opts.dry_run,
-        opts.force,
+        SyncQuery {
+            direction: SyncDirection::Push,
+            remote_slug: &local.remote,
+            target: opts.target.as_deref(),
+            all: opts.all,
+            dry_run: opts.dry_run,
+            force: opts.force,
+        },
         selector,
     )?;
     if outcome.selected.is_empty() {
@@ -354,19 +365,36 @@ pub fn pull_with_selector(ctx: &Context, opts: PullOptions, selector: &dyn Selec
     let mut state = SyncState::load_or_default(&ctx.state_path())?;
     let renderer = ctx.renderer();
 
-    let outcome = select_sync_targets(
-        SyncDirection::Pull,
-        &local.remote,
-        &ctx.home,
-        &repo.dir,
-        &renderer,
-        &mut state,
-        opts.target.as_deref(),
-        opts.all,
-        opts.dry_run,
-        opts.force,
-        selector,
-    )?;
+    let should_apply = opts.apply || !opts.to.is_empty();
+    let direct_to_mode = opts.target.is_none() && !opts.all && !opts.to.is_empty();
+
+    let outcome = if direct_to_mode {
+        select_pull_targets_for_harnesses(
+            &ctx.home,
+            &repo.dir,
+            &local.remote,
+            &renderer,
+            &mut state,
+            &opts.to,
+            opts.dry_run,
+        )?
+    } else {
+        select_sync_targets(
+            &ctx.home,
+            &repo.dir,
+            &renderer,
+            &mut state,
+            SyncQuery {
+                direction: SyncDirection::Pull,
+                remote_slug: &local.remote,
+                target: opts.target.as_deref(),
+                all: opts.all,
+                dry_run: opts.dry_run,
+                force: opts.force,
+            },
+            selector,
+        )?
+    };
 
     if outcome.cancelled {
         if !opts.dry_run && outcome.seeded {
@@ -384,7 +412,7 @@ pub fn pull_with_selector(ctx: &Context, opts: PullOptions, selector: &dyn Selec
         if !opts.dry_run && outcome.seeded {
             state.save(&ctx.state_path())?;
         }
-        if opts.apply && any_local_canonical_exists(&ctx.home) {
+        if should_apply && any_local_canonical_exists(&ctx.home) {
             apply_with_overlay(ctx, &apply_opts, &BTreeMap::new())?;
         }
         return Ok(());
@@ -403,7 +431,7 @@ pub fn pull_with_selector(ctx: &Context, opts: PullOptions, selector: &dyn Selec
             names.join(", "),
             ctx.home.join(".agents").display()
         );
-        if opts.apply {
+        if should_apply {
             let mut overlay = BTreeMap::new();
             for entry in &outcome.selected {
                 let raw = entry.remote_raw.as_deref().with_context(|| {
@@ -458,7 +486,7 @@ pub fn pull_with_selector(ctx: &Context, opts: PullOptions, selector: &dyn Selec
     }
 
     state.save(&ctx.state_path())?;
-    if opts.apply {
+    if should_apply {
         apply_with_overlay(ctx, &apply_opts, &BTreeMap::new())?;
     }
     Ok(())
@@ -604,6 +632,20 @@ pub fn remove_with_selector(
     Ok(())
 }
 
+enum ApplyPlan {
+    SkipNoSource(ApplyHarness),
+    UpToDate {
+        harness: ApplyHarness,
+        dst: PathBuf,
+    },
+    Write {
+        harness: ApplyHarness,
+        src_label: &'static str,
+        dst: PathBuf,
+        bytes: Vec<u8>,
+    },
+}
+
 pub fn apply(ctx: &Context, opts: ApplyOptions) -> Result<()> {
     apply_with_overlay(ctx, &opts, &BTreeMap::new())
 }
@@ -629,12 +671,10 @@ fn apply_with_overlay(
         );
     }
 
+    let mut plans = Vec::with_capacity(resolved.len());
     for (harness, src_opt) in resolved {
         let Some((src_label, expected)) = src_opt else {
-            println!(
-                "skipped {}: no AGENTS.md or override found",
-                harness.as_str()
-            );
+            plans.push(ApplyPlan::SkipNoSource(harness));
             continue;
         };
 
@@ -652,19 +692,7 @@ fn apply_with_overlay(
                     let current = std::fs::read(&dst)
                         .with_context(|| format!("reading {}", dst.display()))?;
                     if current == expected {
-                        if opts.dry_run {
-                            println!(
-                                "dry-run: {} already up to date ({})",
-                                harness.as_str(),
-                                dst.display()
-                            );
-                        } else {
-                            println!(
-                                "{} already up to date ({})",
-                                harness.as_str(),
-                                dst.display()
-                            );
-                        }
+                        plans.push(ApplyPlan::UpToDate { harness, dst });
                         continue;
                     }
                 }
@@ -675,23 +703,90 @@ fn apply_with_overlay(
             }
         }
 
-        if opts.dry_run {
-            println!(
-                "dry-run: would apply {src_label} -> {} ({})",
-                dst.display(),
-                harness.as_str()
-            );
-        } else {
-            fs_util::write_atomic(&dst, &expected)?;
-            println!(
-                "applied {src_label} -> {} ({})",
-                dst.display(),
-                harness.as_str()
-            );
+        plans.push(ApplyPlan::Write {
+            harness,
+            src_label,
+            dst,
+            bytes: expected,
+        });
+    }
+
+    for plan in plans {
+        match plan {
+            ApplyPlan::SkipNoSource(harness) => {
+                println!(
+                    "skipped {}: no AGENTS.md or override found",
+                    harness.as_str()
+                );
+            }
+            ApplyPlan::UpToDate { harness, dst } => {
+                if opts.dry_run {
+                    println!(
+                        "dry-run: {} already up to date ({})",
+                        harness.as_str(),
+                        dst.display()
+                    );
+                } else {
+                    println!(
+                        "{} already up to date ({})",
+                        harness.as_str(),
+                        dst.display()
+                    );
+                }
+            }
+            ApplyPlan::Write {
+                harness,
+                src_label,
+                dst,
+                bytes,
+            } => {
+                if opts.dry_run {
+                    println!(
+                        "dry-run: would apply {src_label} -> {} ({})",
+                        dst.display(),
+                        harness.as_str()
+                    );
+                } else {
+                    fs_util::write_atomic(&dst, &bytes)?;
+                    println!(
+                        "applied {src_label} -> {} ({})",
+                        dst.display(),
+                        harness.as_str()
+                    );
+                }
+            }
         }
     }
 
     Ok(())
+}
+
+fn read_optional_canonical_file(path: &Path, renderer: &Renderer) -> Result<Option<Vec<u8>>> {
+    let sym_meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).with_context(|| format!("inspecting {}", path.display())),
+    };
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(err) => {
+            if sym_meta.file_type().is_symlink() {
+                bail!(
+                    "canonical instruction at {} is a broken symlink",
+                    path.display()
+                );
+            }
+            return Err(err).with_context(|| format!("inspecting {}", path.display()));
+        }
+    };
+    if !meta.is_file() {
+        bail!(
+            "canonical instruction at {} must be a regular file",
+            path.display()
+        );
+    }
+    let raw = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(Some(renderer.render(&raw)))
 }
 
 fn effective_local_source(
@@ -705,23 +800,16 @@ fn effective_local_source(
         return Ok(Some((harness.instructions_override_rel(), bytes.clone())));
     }
     let override_path = harness.instructions_override_path(home);
-    if override_path.is_file() {
-        let raw = std::fs::read(&override_path)
-            .with_context(|| format!("reading {}", override_path.display()))?;
-        return Ok(Some((
-            harness.instructions_override_rel(),
-            renderer.render(&raw),
-        )));
+    if let Some(bytes) = read_optional_canonical_file(&override_path, renderer)? {
+        return Ok(Some((harness.instructions_override_rel(), bytes)));
     }
 
     if let Some(bytes) = overlay.get(&InstructionKey::Base) {
         return Ok(Some((BASE_INSTRUCTIONS_REL, bytes.clone())));
     }
     let base_path = Harness::standard_instructions_path(home);
-    if base_path.is_file() {
-        let raw = std::fs::read(&base_path)
-            .with_context(|| format!("reading {}", base_path.display()))?;
-        return Ok(Some((BASE_INSTRUCTIONS_REL, renderer.render(&raw))));
+    if let Some(bytes) = read_optional_canonical_file(&base_path, renderer)? {
+        return Ok(Some((BASE_INSTRUCTIONS_REL, bytes)));
     }
 
     Ok(None)
@@ -934,67 +1022,97 @@ fn validate_local_instruction(local_path: &Path, key: InstructionKey) -> Result<
     Ok(())
 }
 
-fn conflict_reason(direction: SyncDirection, entry: &InstructionEntry) -> Option<&'static str> {
-    match direction {
-        SyncDirection::Push => matches!(
-            entry.status,
-            InstructionStatus::RemoteAhead
-                | InstructionStatus::Diverged
-                | InstructionStatus::Differs
-                | InstructionStatus::RemoteDeleted
-        )
-        .then(|| entry.status.label()),
-        SyncDirection::Pull => {
-            if entry.local_canonical.is_none() && fs_util::path_exists_or_symlink(&entry.local_path)
-            {
-                Some("local path exists and is not a regular file")
-            } else if matches!(
-                entry.status,
-                InstructionStatus::LocalAhead
-                    | InstructionStatus::Diverged
-                    | InstructionStatus::Differs
-            ) {
-                Some(entry.status.label())
-            } else {
-                None
-            }
-        }
-    }
+fn instruction_conflict_reason(
+    direction: SyncDirection,
+    entry: &InstructionEntry,
+) -> Option<&'static str> {
+    sync::conflict_reason(
+        direction,
+        entry.status,
+        entry.local_canonical.is_some(),
+        fs_util::path_exists_or_symlink(&entry.local_path),
+        "local path exists and is not a regular file",
+    )
 }
 
 fn seed_synced_baselines(state: &mut SyncState, entries: &[InstructionEntry]) -> bool {
-    let mut changed = false;
-    for entry in entries {
-        if entry.status == InstructionStatus::Synced
-            && let Some(hash) = &entry.local_hash
-            && state.instructions.get(entry.key.rel_path()) != Some(hash)
-        {
-            state
-                .instructions
-                .insert(entry.key.rel_path().to_string(), hash.clone());
-            changed = true;
-        }
-    }
-    changed
+    sync::seed_baselines(
+        &mut state.instructions,
+        entries
+            .iter()
+            .map(|e| (e.key.rel_path(), e.status, e.local_hash.as_deref())),
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn select_sync_targets(
-    direction: SyncDirection,
+fn select_pull_targets_for_harnesses(
+    home: &Path,
+    repo_dir: &Path,
     remote_slug: &str,
+    renderer: &Renderer,
+    state: &mut SyncState,
+    to: &[ApplyHarness],
+    dry_run: bool,
+) -> Result<SelectionOutcome> {
+    let harnesses = resolve_apply_harnesses(to);
+    let harness_names: Vec<&str> = harnesses.iter().map(|h| h.as_str()).collect();
+
+    let mut candidate_keys = vec![InstructionKey::Base];
+    for harness in harnesses {
+        candidate_keys.push(InstructionKey::Override(harness));
+    }
+
+    let remote_keys: Vec<InstructionKey> = candidate_keys
+        .into_iter()
+        .filter(|key| key.remote_path(repo_dir).is_file())
+        .collect();
+    if remote_keys.is_empty() {
+        bail!(
+            "no instructions found in {remote_slug} for {}",
+            harness_names.join(", ")
+        );
+    }
+
+    let mut entries = Vec::with_capacity(remote_keys.len());
+    for key in remote_keys {
+        if let Some(entry) = inspect_entry(key, home, repo_dir, renderer, state)? {
+            entries.push(entry);
+        }
+    }
+
+    let seeded = if !dry_run {
+        seed_synced_baselines(state, &entries)
+    } else {
+        false
+    };
+    let selected: Vec<InstructionEntry> = entries
+        .into_iter()
+        .filter(|e| e.status != InstructionStatus::Synced)
+        .collect();
+    if selected.is_empty() {
+        println!(
+            "nothing to pull (instructions for {} already synced with {remote_slug})",
+            harness_names.join(", ")
+        );
+    }
+
+    Ok(SelectionOutcome {
+        selected,
+        seeded,
+        cancelled: false,
+    })
+}
+
+fn select_sync_targets(
     home: &Path,
     repo_dir: &Path,
     renderer: &Renderer,
     state: &mut SyncState,
-    target: Option<&str>,
-    all: bool,
-    dry_run: bool,
-    force: bool,
+    query: SyncQuery<'_>,
     selector: &dyn Selector,
 ) -> Result<SelectionOutcome> {
-    if let Some(raw) = target {
+    if let Some(raw) = query.target {
         let key = InstructionKey::parse(raw)?;
-        let entry = match direction {
+        let entry = match query.direction {
             SyncDirection::Push => {
                 let local_path = key.local_path(home);
                 validate_local_instruction(&local_path, key)?;
@@ -1010,25 +1128,31 @@ fn select_sync_targets(
                 let remote_path = key.remote_path(repo_dir);
                 if !remote_path.is_file() {
                     bail!(
-                        "instruction '{}' not found in {remote_slug}",
-                        key.rel_path()
+                        "instruction '{}' not found in {}",
+                        key.rel_path(),
+                        query.remote_slug
                     );
                 }
                 inspect_entry(key, home, repo_dir, renderer, state)?.with_context(|| {
                     format!(
-                        "instruction '{}' not found in {remote_slug}",
-                        key.rel_path()
+                        "instruction '{}' not found in {}",
+                        key.rel_path(),
+                        query.remote_slug
                     )
                 })?
             }
         };
         if entry.status == InstructionStatus::Synced {
-            let seeded = if !dry_run {
+            let seeded = if !query.dry_run {
                 seed_synced_baselines(state, std::slice::from_ref(&entry))
             } else {
                 false
             };
-            println!("{}: already synced with {remote_slug}", key.rel_path());
+            println!(
+                "{}: already synced with {}",
+                key.rel_path(),
+                query.remote_slug
+            );
             return Ok(SelectionOutcome {
                 selected: Vec::new(),
                 seeded,
@@ -1043,7 +1167,7 @@ fn select_sync_targets(
     }
 
     let entries = inspect_all_entries(home, repo_dir, renderer, state)?;
-    let seeded = if !dry_run {
+    let seeded = if !query.dry_run {
         seed_synced_baselines(state, &entries)
     } else {
         false
@@ -1051,7 +1175,7 @@ fn select_sync_targets(
     let changed: Vec<InstructionEntry> = entries
         .into_iter()
         .filter(|e| {
-            let exists_on_source = match direction {
+            let exists_on_source = match query.direction {
                 SyncDirection::Push => e.local_canonical.is_some(),
                 SyncDirection::Pull => e.remote_raw.is_some(),
             };
@@ -1059,81 +1183,32 @@ fn select_sync_targets(
         })
         .collect();
 
-    let (verb, scope_label, prompt_msg) = match direction {
-        SyncDirection::Push => ("push", "local", "Select instructions to push"),
-        SyncDirection::Pull => ("pull", "library", "Select instructions to pull"),
+    let labels = SelectLabels {
+        singular: "instruction",
+        plural: "instructions",
+        diff_cmd: "agentfiles instructions diff",
+        remote_slug: query.remote_slug,
     };
+    let outcome = sync::select_many(
+        query.direction,
+        &labels,
+        changed,
+        query.all,
+        query.force,
+        selector,
+        |entry| {
+            (
+                entry.key.rel_path().to_string(),
+                entry.status,
+                instruction_conflict_reason(query.direction, entry),
+            )
+        },
+    )?;
 
-    if all {
-        let mut selected = Vec::new();
-        let mut skipped = Vec::new();
-        for entry in changed {
-            if let Some(reason) = conflict_reason(direction, &entry)
-                && !force
-            {
-                skipped.push(format!("{} ({reason})", entry.key.rel_path()));
-            } else {
-                selected.push(entry);
-            }
-        }
-        if !skipped.is_empty() {
-            eprintln!(
-                "warning: skipped conflicted instruction(s): {} (inspect with `agentfiles instructions diff` or pass --force)",
-                skipped.join(", ")
-            );
-        }
-        if selected.is_empty() {
-            if skipped.is_empty() {
-                println!(
-                    "nothing to {verb} (all {scope_label} instructions synced with {remote_slug})"
-                );
-            } else {
-                println!(
-                    "nothing to {verb} (all changed instructions were skipped due to conflicts)"
-                );
-            }
-        }
-        return Ok(SelectionOutcome {
-            selected,
-            seeded,
-            cancelled: false,
-        });
-    }
-
-    if changed.is_empty() {
-        println!("nothing to {verb} (all {scope_label} instructions synced with {remote_slug})");
-        return Ok(SelectionOutcome {
-            selected: Vec::new(),
-            seeded,
-            cancelled: false,
-        });
-    }
-
-    let labels: Vec<String> = changed
-        .iter()
-        .map(|e| format!("{}  [{}]", e.key.rel_path(), e.status.label()))
-        .collect();
-    let indices = selector.multi_select(prompt_msg, &labels)?;
-    if indices.is_empty() {
-        println!("cancelled");
-        return Ok(SelectionOutcome {
-            selected: Vec::new(),
-            seeded,
-            cancelled: true,
-        });
-    }
-
-    let wanted: BTreeSet<usize> = indices.into_iter().collect();
-    let selected = changed
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| wanted.contains(i))
-        .map(|(_, e)| e)
-        .collect();
     Ok(SelectionOutcome {
-        selected,
+        selected: outcome.selected,
         seeded,
-        cancelled: false,
+        cancelled: outcome.cancelled,
     })
 }
 
@@ -1142,27 +1217,19 @@ fn guard_sync_conflicts(
     selected: &[InstructionEntry],
     force: bool,
 ) -> Result<()> {
-    if force {
-        return Ok(());
-    }
     let blocked: Vec<String> = selected
         .iter()
         .filter_map(|entry| {
-            conflict_reason(direction, entry)
+            instruction_conflict_reason(direction, entry)
                 .map(|reason| format!("{} ({reason})", entry.key.rel_path()))
         })
         .collect();
-    if !blocked.is_empty() {
-        let (verb, target) = match direction {
-            SyncDirection::Push => ("push over remote changes", "remote"),
-            SyncDirection::Pull => ("pull over local changes", "local"),
-        };
-        bail!(
-            "refusing to {verb} for {}; inspect with `agentfiles instructions diff <target>` or re-run with --force to overwrite {target}",
-            blocked.join(", ")
-        );
-    }
-    Ok(())
+    sync::guard_conflicts(
+        direction,
+        "agentfiles instructions diff <target>",
+        &blocked,
+        force,
+    )
 }
 
 fn entry_change_kind(old: Option<&[u8]>, new: Option<&[u8]>) -> Option<ChangeKind> {
@@ -1334,5 +1401,39 @@ mod tests {
         ] {
             assert!(InstructionKey::parse(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn harnesses_symlinking_to_detects_absolute_and_relative_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let target = Harness::standard_instructions_path(home);
+        let unrelated = home.join("other.md");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "canonical\n").unwrap();
+        std::fs::write(&unrelated, "other\n").unwrap();
+
+        let ag_path = ApplyHarness::Antigravity.instructions_path(home);
+        let oc_path = ApplyHarness::Opencode.instructions_path(home);
+        std::fs::create_dir_all(ag_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(oc_path.parent().unwrap()).unwrap();
+
+        // Absolute symlink for antigravity and relative symlink for opencode -> both detected.
+        symlink(&target, &ag_path).unwrap();
+        symlink("../../.agents/AGENTS.md", &oc_path).unwrap();
+        assert_eq!(
+            harnesses_symlinking_to(home, &target),
+            vec![ApplyHarness::Antigravity, ApplyHarness::Opencode]
+        );
+
+        // Regular file and symlink pointing elsewhere -> neither detected.
+        std::fs::remove_file(&ag_path).unwrap();
+        std::fs::write(&ag_path, "regular\n").unwrap();
+        std::fs::remove_file(&oc_path).unwrap();
+        symlink(&unrelated, &oc_path).unwrap();
+        assert!(harnesses_symlinking_to(home, &target).is_empty());
     }
 }
