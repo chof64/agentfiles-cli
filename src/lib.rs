@@ -7,5 +7,6 @@ pub mod mcp;
 pub mod prompt;
 pub mod render;
 pub mod repo;
+pub mod self_update;
 pub mod skills;
 pub mod sync;

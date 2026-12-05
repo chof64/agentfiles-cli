@@ -6,6 +6,7 @@ use agentfiles_cli::instructions::{
 };
 use agentfiles_cli::mcp::{self, McpAddSpec};
 use agentfiles_cli::prompt::ConfirmPolicy;
+use agentfiles_cli::self_update::{self, CURRENT_VERSION, SelfUpdateOptions};
 use agentfiles_cli::skills::{self, RemoveOptions, RemoveScope, SyncOptions};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -13,9 +14,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "agentfiles",
-    version = option_env!("AGENTFILES_VERSION")
-        .filter(|v| !v.is_empty())
-        .unwrap_or(env!("CARGO_PKG_VERSION")),
+    version = CURRENT_VERSION,
     about = "Sync MCPs, skills, and instructions across AI agent harnesses"
 )]
 struct Cli {
@@ -56,6 +55,25 @@ enum Command {
         /// Preview changes without writing files
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Manage the agentfiles CLI installation itself
+    #[command(name = "self")]
+    SelfCmd {
+        #[command(subcommand)]
+        command: SelfCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum SelfCommand {
+    /// Check for a newer release and update the agentfiles binary in place
+    Update {
+        /// Check for updates without downloading or installing
+        #[arg(long, conflicts_with = "force")]
+        check: bool,
+        /// Reinstall the latest release even if already up to date
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -495,5 +513,10 @@ fn run() -> Result<()> {
             let ctx = Context::discover(ConfirmPolicy::Interactive)?;
             instructions::apply(&ctx, ApplyOptions { to, dry_run })
         }
+        Command::SelfCmd { command } => match command {
+            SelfCommand::Update { check, force } => {
+                self_update::update(SelfUpdateOptions { check, force }).map(|_| ())
+            }
+        },
     }
 }
