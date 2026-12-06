@@ -243,7 +243,20 @@ fn make_config(
 }
 
 fn run_stub_version(bin: &Path) -> String {
-    let out = Command::new(bin).arg("--version").output().unwrap();
+    // On Linux, parallel test threads spawning subprocesses can momentarily
+    // inherit an `O_CLOEXEC` writable fd from `write_stub_binary` until their
+    // child reaches `execve`, causing transient `ETXTBSY` (`ExecutableFileBusy`).
+    let mut attempts = 0;
+    let out = loop {
+        match Command::new(bin).arg("--version").output() {
+            Ok(out) => break out,
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                attempts += 1;
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("failed to run stub binary {}: {err}", bin.display()),
+        }
+    };
     assert!(
         out.status.success(),
         "stub --version failed: {}",
