@@ -2,8 +2,8 @@ use crate::{fs_util, repo};
 use anyhow::{Context, Result, bail};
 use std::cmp::Ordering;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -249,7 +249,7 @@ fn extract_tar_gz(archive: &Path, extract_dir: &Path) -> Result<()> {
     let extract_str = extract_dir
         .to_str()
         .with_context(|| format!("non-UTF-8 extraction path: {}", extract_dir.display()))?;
-    repo::run("tar", &["-xzf", archive_str, "-C", extract_str], None)
+    repo::run("tar", &["-xozf", archive_str, "-C", extract_str], None)
         .context("extracting archive")?;
     Ok(())
 }
@@ -308,35 +308,25 @@ fn permission_or_context(err: std::io::Error, action: &str, path: &Path) -> anyh
     }
 }
 
-/// Atomically replace `target_exe` with `extracted_bin` via a sibling temp file
-/// and `rename(2)`, keeping a fresh inode and avoiding `ETXTBSY` / macOS code-signing issues.
-fn replace_executable_atomic(extracted_bin: &Path, parent: &Path, target_exe: &Path) -> Result<()> {
-    let mut tmp = tempfile::Builder::new()
-        .prefix(".agentfiles-update-")
-        .tempfile_in(parent)
-        .map_err(|err| permission_or_context(err, "writing to", parent))?;
-
-    let mut src = File::open(extracted_bin)
-        .with_context(|| format!("opening extracted binary {}", extracted_bin.display()))?;
-    std::io::copy(&mut src, tmp.as_file_mut())
-        .with_context(|| format!("copying binary into staging file in {}", parent.display()))?;
-    tmp.as_file_mut()
-        .flush()
-        .context("flushing staged binary")?;
-    tmp.as_file_mut()
-        .sync_all()
-        .context("syncing staged binary")?;
-
+/// Atomically replace `target_exe` with `extracted_bin` via `rename(2)`.
+///
+/// `extracted_bin` is already staged inside `target_exe`'s parent directory
+/// (same filesystem), marked `0o755`, and written by the exited `tar`
+/// subprocess, so renaming it directly provides a fresh inode without
+/// opening a writable file descriptor in this process (avoiding Linux
+/// `ETXTBSY` races and macOS code-signing invalidation).
+fn replace_executable_atomic(extracted_bin: &Path, target_exe: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        tmp.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o755))
-            .context("setting executable permissions on staged binary")?;
+        // Open read-only so Linux `inode->i_writecount` stays 0.
+        fs::File::open(extracted_bin)
+            .with_context(|| format!("opening extracted binary {}", extracted_bin.display()))?
+            .sync_all()
+            .context("syncing extracted binary")?;
     }
 
-    tmp.persist(target_exe)
-        .map_err(|err| permission_or_context(err.error, "replacing", target_exe))?;
+    fs::rename(extracted_bin, target_exe)
+        .map_err(|err| permission_or_context(err, "replacing", target_exe))?;
     Ok(())
 }
 
@@ -438,7 +428,7 @@ pub fn update_with_config(
     extract_tar_gz(&archive_path, &extract_dir)?;
     let extracted_bin = extract_dir.join(BIN_NAME);
     verify_extracted_binary(&extracted_bin, &latest)?;
-    replace_executable_atomic(&extracted_bin, parent, &dest)?;
+    replace_executable_atomic(&extracted_bin, &dest)?;
 
     let reinstalled = current >= latest;
     if reinstalled && current == latest {
